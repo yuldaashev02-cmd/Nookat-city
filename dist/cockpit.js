@@ -1,6 +1,7 @@
 // Original photograph-style layered cockpit; all instrumentation is linked to the game.
+import {wiperSweep} from './motion.js';
 const clamp=(x,a,b)=>Math.max(a,Math.min(b,x));
-export function loadImage(src){return new Promise(resolve=>{let im=new Image();im.onload=()=>resolve(im);im.onerror=async()=>{if(!src.endsWith('-v08.webp')){resolve(null);return}try{const r=await fetch(src+'.b64');if(!r.ok)throw Error('missing');let b64=(await r.text()).trim();im.onerror=()=>resolve(null);im.src='data:image/webp;base64,'+b64}catch{resolve(null)}};im.src=src})}
+export function loadImage(src){return new Promise(resolve=>{let im=new Image();im.onload=()=>resolve(im);im.onerror=async()=>{if(!/-v0[89]\.webp$/.test(src)){resolve(null);return}try{const r=await fetch(src+'.b64');if(!r.ok)throw Error('missing texture');const b64=(await r.text()).trim();im.onerror=()=>resolve(null);im.src='data:image/webp;base64,'+b64}catch{resolve(null)}};im.src=src})}
 function rounded(ctx,x,y,w,h,r){ctx.beginPath();ctx.roundRect(x,y,w,h,r)}
 export class Cockpit {
  constructor(canvas){this.cv=canvas;this.ctx=canvas.getContext('2d');this.w=0;this.h=0;this.ratio=1;this.last=0;this.rpm=850;this.steer=0;this.style="premium";this.mirror=document.createElement('canvas');this.mirror.width=360;this.mirror.height=100;}
@@ -33,12 +34,31 @@ export class Cockpit {
  ctx.setTransform(r,0,0,r,0,0);ctx.clearRect(0,0,w,h);ctx.save();ctx.translate(ox,oy);ctx.scale(s,s);
  // Darkened laminated windshield edges and a faint daylight reflection; the interior image masks the effect.
  ctx.save();ctx.beginPath();ctx.moveTo(155,0);ctx.lineTo(1672,0);ctx.lineTo(1672,353);ctx.quadraticCurveTo(1570,529,1514,516);ctx.quadraticCurveTo(820,474,267,515);ctx.quadraticCurveTo(214,504,195,370);ctx.closePath();ctx.clip();
- const glass=ctx.createLinearGradient(0,0,0,515);glass.addColorStop(0,state.night?'rgba(13,27,41,.20)':'rgba(24,67,90,.17)');glass.addColorStop(.27,state.night?'rgba(13,27,41,.025)':'rgba(83,143,172,.02)');glass.addColorStop(.78,'rgba(255,255,255,0)');glass.addColorStop(1,state.night?'rgba(16,28,37,.14)':'rgba(128,164,169,.07)');ctx.fillStyle=glass;ctx.fillRect(0,0,1672,535);ctx.restore();
+ const glass=ctx.createLinearGradient(0,0,0,515);glass.addColorStop(0,state.night?'rgba(13,27,41,.20)':'rgba(24,67,90,.17)');glass.addColorStop(.27,state.night?'rgba(13,27,41,.025)':'rgba(83,143,172,.02)');glass.addColorStop(.78,'rgba(255,255,255,0)');glass.addColorStop(1,state.night?'rgba(16,28,37,.14)':'rgba(128,164,169,.07)');ctx.fillStyle=glass;ctx.fillRect(0,0,1672,535);
+ if(state.rain){
+  const t=state.time||0,sweep=wiperSweep(t);
+  // Small beads slide across the glass; the clear sweep follows the two blades.
+  ctx.save();ctx.lineCap='round';
+  for(let i=0;i<64;i++){
+   const x=220+(i*137.31)%1430,y=8+(i*67.17+t*(5+(i%4)*3))%494;
+   const rr=1.1+(i%5)*.48,angle=Math.atan2(y-508,x-(x<1040?705:1310)),blade=-3.03+sweep*1.89;
+   if(Math.abs(angle-blade)<.15)continue;
+   ctx.strokeStyle='rgba(204,228,240,.43)';ctx.lineWidth=rr*.65;ctx.beginPath();ctx.moveTo(x,y);ctx.lineTo(x-rr*.6,y+rr*2.2);ctx.stroke();
+   ctx.fillStyle='rgba(216,237,247,.3)';ctx.beginPath();ctx.ellipse(x,y,rr,rr*1.4,0,0,Math.PI*2);ctx.fill();
+  }
+  for(const [x,L] of [[705,495],[1310,460]]){
+   const a=-3.03+sweep*1.89,tip=[x+Math.cos(a)*L,508+Math.sin(a)*L],elbow=[x+Math.cos(a)*L*.55,508+Math.sin(a)*L*.55];
+   ctx.strokeStyle='#202529';ctx.lineWidth=5.5;ctx.beginPath();ctx.moveTo(x,514);ctx.lineTo(...elbow);ctx.lineTo(...tip);ctx.stroke();
+   ctx.strokeStyle='#121719';ctx.lineWidth=10;ctx.beginPath();ctx.moveTo(x+Math.cos(a)*L*.45,508+Math.sin(a)*L*.45);ctx.lineTo(...tip);ctx.stroke();
+   ctx.strokeStyle='#58676e';ctx.lineWidth=1.3;ctx.beginPath();ctx.moveTo(...elbow);ctx.lineTo(...tip);ctx.stroke();
+  }ctx.restore();
+ }ctx.restore();
  ctx.save();ctx.filter=state.night?'brightness(.49) saturate(.82)':'none';ctx.drawImage(this.style==="premium"&&this.premium?this.premium:this.dashboard,0,0,1672,941);ctx.restore();
  if(!this.lastRear||now-this.lastRear>95){this.rear(state);this.lastRear=now}ctx.save();rounded(ctx,1150,74,355,91,24);ctx.clip();ctx.drawImage(this.mirror,1150,74,355,91);ctx.restore();
  this.dial(ctx,592,705,80,8,this.rpm/1000,1,'x1000 RPM',state.night);this.dial(ctx,849,705,80,220,km,20,'km/h',state.night);
  rounded(ctx,688,641,63,103,6);ctx.fillStyle='#11191c';ctx.fill();ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillStyle='#c6eff1';ctx.font='bold 26px Arial';ctx.fillText(String(Math.round(km)),719,674);ctx.font='10px Arial';ctx.fillStyle='#809c9c';ctx.fillText('km/h',719,695);ctx.font='bold 20px Arial';ctx.fillStyle='#f3efe0';ctx.fillText(gear==='P'||gear==='R'?gear:'D'+gear,719,720);
  ctx.font='bold 10px Arial';ctx.fillStyle=state.night?'#73c9e9':'#6c9398';ctx.fillText(state.night?'●  FARALAR':'●  TAYYOR',719,739);
+ if(state.flash&&state.signal){ctx.save();ctx.font='bold 18px Arial';ctx.fillStyle='#74ed8a';ctx.shadowColor='#63e27b';ctx.shadowBlur=8;if(state.signal===-1||state.signal===2)ctx.fillText('◀',700,651);if(state.signal===1||state.signal===2)ctx.fillText('▶',738,651);ctx.restore()}
  ctx.save();rounded(ctx,1200,719,215,86,6);ctx.clip();ctx.fillStyle='#101d20';ctx.fillRect(1200,719,215,86);if(state.mini){ctx.drawImage(state.mini,1202,721,112,82)}ctx.fillStyle='#102329';ctx.fillRect(1311,719,104,86);ctx.textAlign='left';ctx.fillStyle='#ceeedb';ctx.font='bold 11px Arial';ctx.fillText('NO‘O‘QAT',1320,737);ctx.fillStyle='#b5c9c6';ctx.font='10px Arial';ctx.fillText(state.taxi?'TAKSI REJIMI':'NAVIGATSIYA',1320,753);ctx.font='bold 23px Arial';ctx.fillStyle='#f3f4eb';ctx.fillText(Math.round(km)+' km/h',1320,782,90);ctx.restore();
  if(this.wheel){ctx.save();ctx.translate(718,926);ctx.rotate(this.steer*.80);ctx.filter=state.night?'brightness(.52)':'none';ctx.drawImage(this.wheel,-377,-377,754,754);ctx.restore()}
  ctx.restore();
