@@ -81,3 +81,8 @@ Keep the main branch playable. Make features on separate branches and open pull 
 
 - GitHub uses .webp.b64 for the four new assets. The game automatically loads them; optionally run `python materialize_v09.py` from the repository root.
 - Verified 16 Node regression tests and Canvas browser driving/cockpit/rain/signals. WebGL and real iOS devices need additional testing.
+
+### v0.10 — four model-specific vehicles
+- Select a Daewoo Matiz M150, Nexia N150, Lexus RX 350 (2017), or Hyundai Palisade (2021) before driving or when stopped. Each has six original AI-generated exterior views, a dedicated dashboard, steering wheel, cabin instruments, and model-tuned dimensions, acceleration, braking, gears, wheelbase and suspension. The illustrations are approximations, not manufacturer CAD or surveyed photographs.
+- Traffic uses these models as well as the existing generic minivan. Canvas utilizes view-dependent photo sprites and animated side wheels; WebGL uses photo-style chase/distant sprites and simplified near-field volumetric cars with turning wheels. Tachometer, speedometer, rear-view mirror, indicators and SUV navigation screens respond to play. The map, pedestrians, weather and taxi gameplay are retained.
+- The browser can use compressed WebP directly or, for a UTF-8-only source transfer, decode the same .webp.b64 assets. Model parameters are game tuning, not verified manufacturer data. Run `node --test tests/*.test.mjs`.
