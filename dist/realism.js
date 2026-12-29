@@ -1,0 +1,94 @@
+// Original photographic-style atlas renderer. Geographic coordinates remain in nookat-map.json.
+import {loadImage} from './cockpit.js';
+const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+function canvas(w,h){const c=document.createElement('canvas');c.width=w;c.height=h;return c}
+function tiles(source,cols,rows,actor=false,person=false){
+ if(!source)return [];
+ const w=Math.floor(source.width/cols),h=Math.floor(source.height/rows),out=[];
+ for(let i=0;i<cols*rows;i++){
+  const cv=canvas(w,h),ctx=cv.getContext('2d',{willReadFrequently:actor});
+  ctx.drawImage(source,(i%cols)*w,Math.floor(i/cols)*h,w,h,0,0,w,h);
+  if(!actor){out.push(cv);continue}
+  const pixels=ctx.getImageData(0,0,w,h),a=pixels.data;
+  // Generated portraits include a slightly translucent studio matte. Remove it at draw time.
+  let x0=w,y0=h,x1=0,y1=0,visible=0;
+  for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+   const k=(y*w+x)*4,alpha=a[k+3];
+   const value=person?clamp((alpha-216)/27,0,1)*255:alpha<32?0:alpha;
+   a[k+3]=value;if(value>110){x0=Math.min(x0,x);y0=Math.min(y0,y);x1=Math.max(x1,x);y1=Math.max(y1,y);visible++}
+  }
+  if(!visible||visible>w*h*.93||x1-x0<10||y1-y0<10){out.push(null);continue}
+  ctx.putImageData(pixels,0,0);x0=Math.max(0,x0-2);y0=Math.max(0,y0-2);x1=Math.min(w-1,x1+2);y1=Math.min(h-1,y1+2);
+  const cut=canvas(x1-x0+1,y1-y0+1);cut.getContext('2d').drawImage(cv,x0,y0,cut.width,cut.height,0,0,cut.width,cut.height);out.push(cut)
+ }
+ return out
+}
+export function wallTiles(a,b,height,style){
+ const len=Math.hypot(a[0]-b[0],a[1]-b[1]),n=Math.max(1,Math.min(24,Math.round(len/(style===3?9:7))));
+ const at=(t,y)=>[a[0]+(b[0]-a[0])*t,y,a[1]+(b[1]-a[1])*t];
+ return Array.from({length:n},(_,i)=>[at(i/n,.015),at((i+1)/n,.015),at((i+1)/n,height),at(i/n,height)])
+}
+function triangle(ctx,im,s,p){
+ const [a,b,c]=s,[A,B,C]=p;
+ const u=b[0]-a[0],v=b[1]-a[1],w=c[0]-a[0],z=c[1]-a[1],det=u*z-w*v;
+ if(Math.abs(det)<1e-8)return;
+ const U=B[0]-A[0],V=B[1]-A[1],W=C[0]-A[0],Z=C[1]-A[1];
+ const xx=(U*z-W*v)/det,xy=(V*z-Z*v)/det,yx=(W*u-U*w)/det,yy=(Z*u-V*w)/det;
+ ctx.save();ctx.beginPath();ctx.moveTo(...A);ctx.lineTo(...B);ctx.lineTo(...C);ctx.closePath();ctx.clip();
+ ctx.transform(xx,xy,yx,yy,A[0]-xx*a[0]-yx*a[1],A[1]-xy*a[0]-yy*a[1]);ctx.drawImage(im,0,0);ctx.restore()
+}
+export function paintFacade(ctx,im,p,night){
+ if(!im||p.length!==4)return false;
+ const w=im.width,h=im.height;
+ ctx.save();if(night)ctx.filter='brightness(.32) saturate(.7)';
+ triangle(ctx,im,[[0,h],[w,h],[w,0]],[p[0],p[1],p[2]]);
+ triangle(ctx,im,[[0,h],[w,0],[0,0]],[p[0],p[2],p[3]]);
+ ctx.restore();return true
+}
+export class PhotoVisuals{
+ constructor(){this.cars=[];this.people=[];this.facades=[];this.sky=null;this.cache=new Map();this.maps=new Map()}
+ async load(){
+  const [cars,facades,people,sky]=await Promise.all(['cars-photo','facades-photo','people-photo','sky-photo'].map(n=>loadImage('./assets/'+n+'.webp')));
+  this.cars=tiles(cars,3,2,true);this.people=tiles(people,3,2,true,true);this.facades=tiles(facades,2,2);this.sky=sky;this.facadeAtlas=facades
+ }
+ car(v,camera,chase=false){
+  const dx=camera.x-v.x,dz=camera.z-v.z,len=Math.hypot(dx,dz)||1;
+  const dot=clamp((dx*Math.sin(v.angle)+dz*Math.cos(v.angle))/len,-1,1),ang=Math.acos(dot)*180/Math.PI;
+  const index=chase?5:ang<22?0:ang<67?1:ang<113?2:ang<158?3:4;
+  const src=this.cars[index];if(!src)return null;
+  const color=v.color||'#eeeeee',key=index+'|'+color;
+  let im=this.cache.get(key);
+  if(!im){
+   im=canvas(src.width,src.height);let ctx=im.getContext('2d',{willReadFrequently:true});ctx.drawImage(src,0,0);
+   if(/^#[\da-f]{6}$/i.test(color)){
+    const rgb=[1,3,5].map(i=>parseInt(color.slice(i,i+2),16)),pixels=ctx.getImageData(0,0,im.width,im.height),p=pixels.data;
+    for(let i=0;i<p.length;i+=4){let hi=Math.max(p[i],p[i+1],p[i+2]),lo=Math.min(p[i],p[i+1],p[i+2]),lum=(p[i]+p[i+1]+p[i+2])/3;
+     let weight=clamp((lum-93)/115,0,1)*clamp((62-hi+lo)/62,0,1)*.86;
+     for(let k=0;k<3;k++)p[i+k]=p[i+k]*(1-weight)+clamp(lum*(rgb[k]/230*.88+.12),0,255)*weight
+    }ctx.putImageData(pixels,0,0)
+   }
+   if(this.cache.size>120)this.cache.clear();this.cache.set(key,im)
+  }
+  return {im,key,index,flip:(index===1||index===2||index===3)&&dx*Math.cos(v.angle)-dz*Math.sin(v.angle)>0}
+ }
+ ped(p,camera){
+  const dx=camera.x-p.x,dz=camera.z-p.z,len=Math.hypot(dx,dz)||1,dot=(dx*Math.sin(p.angle)+dz*Math.cos(p.angle))/len;
+  const index=(p.id%2?3:0)+(dot>.62?0:dot<-.62?1:2),im=this.people[index];
+  return im?{im,key:'p'+index,index,flip:index%3===2&&dx*Math.cos(p.angle)-dz*Math.sin(p.angle)<0}:null
+ }
+ skyDraw(ctx,W,H,horizon,angle,night){
+  const im=this.sky;if(!im||horizon<1)return false;
+  const ww=im.width,hh=im.height,span=ww*.52,scale=W/span;
+  const sy=Math.min(scale,H/hh*.82),y=horizon-hh*.54*sy;
+  const start=((angle/(Math.PI*2)*ww+ww*.6-span/2)%ww+ww)%ww,first=Math.min(span,ww-start);
+  ctx.save();if(night)ctx.filter='brightness(.32) saturate(.65)';
+  ctx.drawImage(im,start,0,first,hh,0,y,first*scale,hh*sy);
+  if(first<span)ctx.drawImage(im,0,0,span-first,hh,first*scale,y,(span-first)*scale,hh*sy);
+  ctx.restore();return true
+ }
+ texture(T,photo){
+  const key=photo.key+'|'+photo.flip;
+  if(!this.maps.has(key)){let im=photo.im;if(photo.flip){const c=canvas(im.width,im.height),ctx=c.getContext('2d');ctx.translate(c.width,0);ctx.scale(-1,1);ctx.drawImage(im,0,0);im=c}const t=new T.CanvasTexture(im);t.colorSpace=T.SRGBColorSpace;this.maps.set(key,t)}
+  return this.maps.get(key)
+ }
+}
