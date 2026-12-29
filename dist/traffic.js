@@ -1,3 +1,4 @@
+import {body,circleHits,rectangleDepth,NPC} from './physics.js';
 // Simulated city traffic on the existing real OSM road graph. Signal timing,
 // traffic volumes and pedestrian movements are not live or surveyed data.
 const clamp=(x,a,b)=>Math.max(a,Math.min(b,x)),lerp=(a,b,t)=>a+(b-a)*t,id=p=>p.join(',');
@@ -5,10 +6,11 @@ const major=new Set(['trunk','trunk_link','secondary','tertiary']);
 export const angleDiff=(a,b)=>Math.atan2(Math.sin(a-b),Math.cos(a-b));
 export function signalState(s,heading,time){let t=(time+s.phase)%36;if(s.crossing)return t<21?'green':t<24?'yellow':'red';let north=Math.abs(Math.cos(heading))>=Math.abs(Math.sin(heading));return north?(t<14?'green':t<17?'yellow':'red'):(t>=18&&t<32?'green':t>=32&&t<35?'yellow':'red')}
 function projection(x,z,s){let dx=s.b[0]-s.a[0],dz=s.b[1]-s.a[1],t=clamp(((x-s.a[0])*dx+(z-s.a[1])*dz)/(s.l*s.l),0,1),a=lerp(s.a[0],s.b[0],t),b=lerp(s.a[1],s.b[1],t);return {x:a,z:b,t,d:Math.hypot(a-x,b-z),s}}
+const vehicleBody=(v,x=v.x,z=v.z,angle=v.angle)=>body(x,z,angle,...(NPC[v.kind]||NPC.sedan));
 function pos(e,t){return {x:lerp(e.a[0],e.b[0],t/e.l)-e.dz*e.offset,z:lerp(e.a[1],e.b[1],t/e.l)+e.dx*e.offset}}
 export class CityTraffic{
  constructor(segments,signals,bounds,blocked){this.segments=segments;this.bounds=bounds;this.blocked=blocked;this.edges=[];this.nodes=new Map();this.clock=0;this.seed=15887;this.vehicles=[];this.people=[];
- for(let s of segments){if(s.l<.7||!this.inside((s.a[0]+s.b[0])/2,(s.a[1]+s.b[1])/2,90))continue;this.addEdge(s,s.a,s.b);if(!s.oneway)this.addEdge(s,s.b,s.a)}
+ for(let s of segments){if(s.l<.7||s.w<5.4||!this.inside((s.a[0]+s.b[0])/2,(s.a[1]+s.b[1])/2,90))continue;this.addEdge(s,s.a,s.b);if(!s.oneway)this.addEdge(s,s.b,s.a)}
  this.signals=signals.map((p,i)=>{let n=this.nearest(p.x,p.z),angle=Math.atan2(n.s.b[0]-n.s.a[0],n.s.b[1]-n.s.a[1]),approaches=[];for(let e of this.edges)if(Math.hypot(e.b[0]-p.x,e.b[1]-p.z)<7&&!approaches.some(a=>Math.abs(angleDiff(a.angle,e.angle))<.55))approaches.push({angle:e.angle,w:e.s.w});if(!approaches.length)approaches=[{angle,w:n.s.w},{angle:angle+Math.PI,w:n.s.w}];return {...p,phase:i*7+4,angle,w:n.s.w,approaches:approaches.slice(0,4)}});
  // Crossings at mapped signal approaches, plus illustrative crossings near the center where no survey is available.
  this.crossings=this.signals.map(s=>({x:s.x,z:s.z,angle:s.angle,w:s.w,signal:s}));for(let p of [[-81,-6],[7,26],[63,74],[230,157],[-150,15]]){let n=this.nearest(...p);if(n&&n.s.w>5&&!this.crossings.some(c=>Math.hypot(c.x-n.x,c.z-n.z)<22))this.crossings.push({x:n.x,z:n.z,w:n.s.w,angle:Math.atan2(n.s.b[0]-n.s.a[0],n.s.b[1]-n.s.a[1]),signal:null})}}
@@ -29,10 +31,34 @@ export class CityTraffic{
  for(let i=this.vehicles.length;i<n;i++)this.vehicles.push(this.spawnCar(player,i));for(let i=this.people.length;i<m;i++)this.people.push(this.spawnPed(player,i));this.vehicles.forEach((v,i)=>v.enabled=i<n);this.people.forEach((p,i)=>p.enabled=i<m)}
  update(dt,player){this.clock+=dt;let cars=this.vehicles.filter(v=>v.active&&v.enabled),people=this.people.filter(p=>p.active&&p.enabled);
  for(let p of this.people){if(!p.enabled)continue;if(!p.active||Math.hypot(p.x-player.x,p.z-player.z)>300){this.spawnPed(player,p.id,p);continue}if(p.wait>0){p.wait-=dt;p.walking=false;continue}if(p.crossing&&(p.t<.001||p.t>.999)){let c=p.crossing;if(c.signal&&signalState(c.signal,c.angle,this.clock)!=='red'||cars.some(v=>Math.hypot(v.x-c.x,v.z-c.z)<8&&v.velocity>2)){p.wait=.4;p.walking=false;continue}}
- let l=Math.hypot(p.b[0]-p.a[0],p.b[1]-p.a[1]),t=p.t+p.dir*dt*p.pace/l,x=lerp(p.a[0],p.b[0],clamp(t,0,1)),z=lerp(p.a[1],p.b[1],clamp(t,0,1));if(this.blocked(x,z)){p.dir*=-1;p.wait=.6;continue}p.t=clamp(t,0,1);p.x=x;p.z=z;p.walk+=dt*p.pace*7;p.walking=true;p.angle=Math.atan2(p.b[0]-p.a[0],p.b[1]-p.a[1])+(p.dir<0?Math.PI:0);if(t>1||t<0){p.dir*=-1;p.wait=p.crossing?2+this.rnd()*3:.6}}
- for(let v of this.vehicles){if(!v.enabled)continue;if(!v.active||Math.hypot(v.x-player.x,v.z-player.z)>470||!this.inside(v.x,v.z,110)){this.spawnCar(player,v.id,v);continue}let e=v.e,target=Math.min(v.cruise,major.has(e.s.t)?14:8.5),sig=this.nearSignal(v.x,v.z,e.angle);if(sig&&sig.state!=='green')target=Math.min(target,Math.sqrt(6*Math.max(0,sig.distance-5)));
+ let l=Math.hypot(p.b[0]-p.a[0],p.b[1]-p.a[1]),t=p.t+p.dir*dt*p.pace/l,x=lerp(p.a[0],p.b[0],clamp(t,0,1)),z=lerp(p.a[1],p.b[1],clamp(t,0,1));if(this.blocked(x,z)){p.dir*=-1;p.wait=.6;continue}if(circleHits(body(player.x,player.z,player.angle),x,z,.36)){p.wait=.25;p.walking=false;continue}p.t=clamp(t,0,1);p.x=x;p.z=z;p.walk+=dt*p.pace*7;p.walking=true;p.angle=Math.atan2(p.b[0]-p.a[0],p.b[1]-p.a[1])+(p.dir<0?Math.PI:0);if(t>1||t<0){p.dir*=-1;p.wait=p.crossing?2+this.rnd()*3:.6}}
+ for(let v of this.vehicles){if(!v.enabled)continue;if(!v.active||Math.hypot(v.x-player.x,v.z-player.z)>470||!this.inside(v.x,v.z,110)){this.spawnCar(player,v.id,v);continue}let e=v.e,target=Math.min(v.cruise,major.has(e.s.t)?14:8.5),sig=this.nearSignal(v.x,v.z,e.angle);if(sig&&sig.state!=='green')target=Math.min(target,Math.sqrt(6*Math.max(0,sig.distance-8.8)));
  function avoid(x,z,buffer,side){let dx=x-v.x,dz=z-v.z,f=dx*e.dx+dz*e.dz,l=Math.abs(dx*e.dz-dz*e.dx);if(f>0&&f<45&&l<side)target=Math.min(target,Math.max(0,(f-buffer)*.8))}for(let q of cars)if(q!==v)avoid(q.x,q.z,5.4,2.4);avoid(player.x,player.z,6.2,2.7);for(let p of people)avoid(p.x,p.z,4.7,1.9);
- if(!v.next&&e.l-v.u<12)v.next=this.next(e);if(v.next&&Math.abs(angleDiff(v.next.angle,e.angle))>.7&&e.l-v.u<10)target=Math.min(target,5);let old=v.velocity;v.velocity=Math.max(0,v.velocity+clamp(target-v.velocity,-7.2*dt,2.7*dt));v.braking=v.velocity<old-.02||target<.7;v.u+=v.velocity*dt;let count=0;while(v.u>=v.e.l&&count++<10){let q=v.next||this.next(v.e);if(!q){v.active=false;break}v.u-=v.e.l;v.e=q;v.next=null}if(v.active){let p=pos(v.e,v.u),f=1-Math.exp(-dt*9);v.x=lerp(v.x,p.x,f);v.z=lerp(v.z,p.z,f);v.angle+=angleDiff(v.e.angle,v.angle)*f}}
+ if(!v.next&&e.l-v.u<12)v.next=this.next(e);
+ // At an unsignalled shared junction, a vehicle already approaching the
+ // conflicting path gets priority, then stable IDs break simultaneous ties.
+ if(!sig&&e.l-v.u<13&&(this.nodes.get(e.to)?.length||0)>2){
+  const remaining=e.l-v.u;
+  for(const q of cars){
+   if(q===v||q.e.to!==e.to||Math.abs(angleDiff(q.e.angle,e.angle))<.55)continue;
+   const qr=q.e.l-q.u;
+   if(qr<13&&(qr<remaining-2||(Math.abs(qr-remaining)<=2&&q.id<v.id)))target=Math.min(target,Math.sqrt(4*Math.max(0,remaining-4.5)));
+  }
  }
- collides(x,z){for(let v of this.vehicles){if(!v.active||!v.enabled)continue;let dx=x-v.x,dz=z-v.z;if(Math.abs(dx*Math.sin(v.angle)+dz*Math.cos(v.angle))<2.8&&Math.abs(dx*Math.cos(v.angle)-dz*Math.sin(v.angle))<1.65)return 'car'}for(let p of this.people)if(p.enabled&&p.active&&Math.hypot(x-p.x,z-p.z)<1.2)return 'person';return null}
+ if(v.next&&Math.abs(angleDiff(v.next.angle,e.angle))>.7&&e.l-v.u<10)target=Math.min(target,5);let old=v.velocity;v.velocity=Math.max(0,v.velocity+clamp(target-v.velocity,-7.2*dt,2.7*dt));v.braking=v.velocity<old-.02||target<.7;const before={e:v.e,u:v.u,next:v.next,x:v.x,z:v.z,angle:v.angle};v.u+=v.velocity*dt;let count=0;while(v.u>=v.e.l&&count++<10){let q=v.next||this.next(v.e);if(!q){v.active=false;break}v.u-=v.e.l;v.e=q;v.next=null}if(v.active){
+  let p=pos(v.e,v.u),f=1-Math.exp(-dt*9),x=lerp(v.x,p.x,f),z=lerp(v.z,p.z,f),angle=v.angle+angleDiff(v.e.angle,v.angle)*f;
+  const nextBody=vehicleBody(v,x,z,angle),currentBody=vehicleBody(v),playerBody=body(player.x,player.z,player.angle);
+  // A vehicle may back away from an existing overlap, but never deepen it.
+  const worsens=b=>{const before=rectangleDepth(currentBody,b),after=rectangleDepth(nextBody,b);return after>0&&after>=before};
+  if(worsens(playerBody)||cars.some(q=>q!==v&&q.active&&Math.abs(q.x-x)<6&&Math.abs(q.z-z)<6&&worsens(vehicleBody(q)))||people.some(q=>circleHits(nextBody,q.x,q.z,.32)&&!circleHits(currentBody,q.x,q.z,.32))){
+   Object.assign(v,before);v.velocity=0;v.braking=true;
+  }else{v.x=x;v.z=z;v.angle=angle}
+ }}
+ }
+ collides(x,z,angle=0){
+  const player=body(x,z,angle);
+  for(const v of this.vehicles){if(v.active&&v.enabled&&rectangleDepth(player,vehicleBody(v))>0)return 'car'}
+  for(const p of this.people){if(p.active&&p.enabled&&circleHits(player,p.x,p.z,.38))return 'person'}
+  return null
+ }
 }
