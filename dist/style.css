@@ -54,3 +54,11 @@
 @media(max-height:510px) and (orientation:landscape){
  .cockpit-mode.touch-mode .vehicle-hud{bottom:90px}
 }
+
+#weatherCanvas{position:absolute;inset:0;width:100%;height:100%;z-index:0;pointer-events:none}
+#weatherCanvas[hidden]{display:none}
+.indicator-controls{display:flex;align-items:center;justify-content:center;gap:5px;margin:0 10px 7px}
+.indicator-controls button{width:32px;min-height:27px;font-size:14px;background:#1c2c24;color:#9caf9d;border:1px solid #ffffff22;line-height:1;padding:3px}
+.indicator-controls button[aria-pressed="true"]{color:#ffd789;border-color:#ffcf6b80;background:#66502a}
+.indicator-controls button.flashing{background:#ffc75a;color:#17241b;box-shadow:0 0 10px #ffba5b70}
+@media(max-width:650px),(max-height:510px) and (orientation:landscape){.indicator-controls{gap:3px;margin:1px 5px 4px}.indicator-controls button{width:29px;min-height:24px;font-size:11px;padding:2px}}
