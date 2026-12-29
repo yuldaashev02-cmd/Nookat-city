@@ -45,7 +45,7 @@ export function polygonHits(b,poly){
 }
 const toward=(v,target,delta)=>v+clamp(target-v,-delta,delta);
 export function stepDrive(state,input,dt,offRoad=false,profile=null){
- let {speed,steer,heading,brakeHold=0}=state;
+ let {speed,steer,heading,brakeHold=0}=state;const oldSpeed=speed;
  const {gas,brake,hard,turn}=input;
  // Service brake stops at zero; a deliberate continued hold engages reverse.
  if(hard||(brake&&gas)){
@@ -62,14 +62,25 @@ export function stepDrive(state,input,dt,offRoad=false,profile=null){
  }
  // Avoid discontinuous speed truncation on the shoulder. Lose speed progressively.
  if(offRoad&&speed>13)speed=Math.max(13,speed-4.8*dt);
+ // Smooth throttle / service-brake engagement for configured vehicle physics.
+ // Emergency brake remains immediate; never creep through the zero-speed hold.
+ let acceleration=(speed-oldSpeed)/Math.max(dt,.001);
+ if(profile&&Number.isFinite(state.acceleration)&&!hard&&!(brake&&gas)){
+  const desired=acceleration,jerk=brake?15:gas?5.5:7;
+  acceleration=toward(state.acceleration,desired,jerk*dt);
+  let proposed=oldSpeed+acceleration*dt;
+  if((speed===0&&oldSpeed*proposed<=0)||(!brake&&oldSpeed<0&&proposed>0)){proposed=0;acceleration=0}
+  if(!gas&&!brake&&oldSpeed*proposed<0){proposed=0;acceleration=0}
+  speed=proposed;
+ }
  speed=clamp(speed,-5.5,profile?.maxSpeed||44);
  if(Math.abs(speed)<.025)speed=0;
- steer=toward(steer,turn,2.8*dt);
+ steer=toward(steer,turn,(profile?1.9:2.8)*dt);
  const wheelbase=profile?.wheelbase||2.66,grip=offRoad?3.2:(profile?.grip||5.8);
  const maxAngle=Math.min(.49,Math.atan(grip*wheelbase/Math.max(1,speed*speed)));
  const wheelAngle=steer*maxAngle;
  const yaw=-speed*Math.tan(wheelAngle)/wheelbase;
  const angle=heading+yaw*dt;
  const mid=heading+yaw*dt*.5;
- return {...state,speed,steer,brakeHold,heading:angle,x:state.x+Math.sin(mid)*speed*dt,z:state.z+Math.cos(mid)*speed*dt};
+ return {...state,speed,steer,brakeHold,acceleration,wheelAngle,heading:angle,x:state.x+Math.sin(mid)*speed*dt,z:state.z+Math.cos(mid)*speed*dt};
 }

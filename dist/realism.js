@@ -33,13 +33,15 @@ export function wallTiles(a,b,height,style){
  const at=(t,y)=>[a[0]+(b[0]-a[0])*t,y,a[1]+(b[1]-a[1])*t];
  return Array.from({length:n},(_,i)=>[at(i/n,.015),at((i+1)/n,.015),at((i+1)/n,height),at(i/n,height)])
 }
-function triangle(ctx,im,s,p){
+function triangle(ctx,im,s,p,seam=0){
  const [a,b,c]=s,[A,B,C]=p;
  const u=b[0]-a[0],v=b[1]-a[1],w=c[0]-a[0],z=c[1]-a[1],det=u*z-w*v;
  if(Math.abs(det)<1e-8)return;
  const U=B[0]-A[0],V=B[1]-A[1],W=C[0]-A[0],Z=C[1]-A[1];
  const xx=(U*z-W*v)/det,xy=(V*z-Z*v)/det,yx=(W*u-U*w)/det,yy=(Z*u-V*w)/det;
- ctx.save();ctx.beginPath();ctx.moveTo(...A);ctx.lineTo(...B);ctx.lineTo(...C);ctx.closePath();ctx.clip();
+ ctx.save();ctx.beginPath();
+ const center=[(A[0]+B[0]+C[0])/3,(A[1]+B[1]+C[1])/3],extend=q=>{const dx=q[0]-center[0],dy=q[1]-center[1],l=Math.hypot(dx,dy)||1;return [q[0]+dx/l*seam,q[1]+dy/l*seam]};
+ ctx.moveTo(...extend(A));ctx.lineTo(...extend(B));ctx.lineTo(...extend(C));ctx.closePath();ctx.clip();
  ctx.transform(xx,xy,yx,yy,A[0]-xx*a[0]-yx*a[1],A[1]-xy*a[0]-yy*a[1]);ctx.drawImage(im,0,0);ctx.restore()
 }
 export function paintFacade(ctx,im,p,night,depths=null){
@@ -53,8 +55,16 @@ export function paintFacade(ctx,im,p,night,depths=null){
  for(let i=0;i<subdiv;i++)for(let j=0;j<subdiv;j++){let u=i/subdiv,v=j/subdiv,U=(i+1)/subdiv,V=(j+1)/subdiv;let a=[u*w,(1-v)*h],b=[U*w,(1-v)*h],c=[U*w,(1-V)*h],d=[u*w,(1-V)*h];let A=point(u,v),B=point(U,v),C=point(U,V),D=point(u,V);triangle(ctx,im,[a,b,c],[A,B,C]);triangle(ctx,im,[a,c,d],[A,C,D])}
  ctx.restore();return true
 }
+// Maps a small polygon to its fixed vehicle-local UVs, not to a billboard.
+export function paintCarFace(ctx,im,p,uv,night){
+ if(!im||p.length!==uv.length||p.length<3)return false;
+ const coords=uv.map(([u,v])=>[u*im.width,(1-v)*im.height]);
+ ctx.save();if(night)ctx.filter='brightness(.38) saturate(.75)';
+ for(let i=1;i<p.length-1;i++)triangle(ctx,im,[coords[0],coords[i],coords[i+1]],[p[0],p[i],p[i+1]],.48);
+ ctx.restore();return true;
+}
 export class PhotoVisuals{
- constructor(){this.cars=[];this.modelCars={};this.people=[];this.walkers=[];this.flora=[];this.market=[];this.facades=[];this.sky=null;this.cache=new Map();this.maps=new Map()}
+ constructor(){this.cars=[];this.modelCars={};this.people=[];this.walkers=[];this.flora=[];this.market=[];this.facades=[];this.sky=null;this.cache=new Map();this.maps=new Map();this.carSurfaces=new Map()}
  async load(){
   const [cars,oldFacades,people,sky,newFacades,chase,walkA,walkB,flora,market]=await Promise.all(['cars-photo','facades-photo','people-photo','sky-photo','facades-v08','chase-v08','walk-man-v09','walk-woman-v09','flora-v09','market-v09'].map(n=>loadImage('./assets/'+n+'.webp')));
   this.walkers=[walkA,walkB].map(source=>{const a=tiles(source,4,3,true,true);if(a.length!==12)return [];for(let row=0;row<3;row++){let frames=a.slice(row*4,row*4+4);if(frames.some(x=>!x))continue;let aspect=Math.max(...frames.map(x=>x.width/x.height)),h=260,w=Math.ceil(aspect*h);for(let k=0;k<4;k++){let im=frames[k],cv=canvas(w,h),ww=im.width*h/im.height;cv.getContext('2d').drawImage(im,(w-ww)/2,0,ww,h);a[row*4+k]=cv}}return a});
@@ -82,6 +92,25 @@ export class PhotoVisuals{
    if(this.cache.size>120)this.cache.clear();this.cache.set(key,im)
   }
   return {im,key,index,model,chase:useChase,flip:(index===1||index===2||index===3)&&(model?dx*Math.cos(v.angle)-dz*Math.sin(v.angle)<0:dx*Math.cos(v.angle)-dz*Math.sin(v.angle)>0)}
+ }
+ surface(model,color,kind){
+  const id=model||'palisade',key='surface|'+id+'|'+color+'|'+kind;
+  if(this.carSurfaces.has(key))return this.carSurfaces.get(key);
+  const pos=kind==='front'?{x:0,z:100}:kind==='rear'?{x:0,z:-100}:{x:100,z:0};
+  const named=this.car({model:id,x:0,z:0,angle:0,color},pos);
+  if(!named)return null;
+  const im=named.im,ctx=im.getContext('2d'),pixels=ctx.getImageData(0,0,im.width,im.height).data;
+  // Exclude antennae, studio-fringe pixels and detached shadows from the fit.
+  let x0=im.width,x1=0,y0=im.height,y1=0;
+  const cols=new Uint16Array(im.width);
+  for(let y=0;y<im.height;y++){let row=0;for(let x=0;x<im.width;x++)if(pixels[(y*im.width+x)*4+3]>175){row++;cols[x]++}
+   if(row>im.width*.15){y0=Math.min(y0,y);y1=y}}
+  for(let x=0;x<im.width;x++)if(cols[x]>im.height*(kind==='side'?.07:.15)){x0=Math.min(x0,x);x1=x}
+  if(x1-x0<15||y1-y0<15){x0=0;x1=im.width-1;y0=0;y1=im.height-1}
+  const cv=canvas(Math.min(480,x1-x0+1),Math.min(480,y1-y0+1)),ct=cv.getContext('2d');
+  ct.fillStyle=color;ct.fillRect(0,0,cv.width,cv.height);
+  ct.drawImage(im,x0,y0,x1-x0+1,y1-y0+1,0,0,cv.width,cv.height);
+  const surface={im:cv,key,flip:false};this.carSurfaces.set(key,surface);return surface;
  }
  preview(id){return this.modelCars[id]?.[1]||this.cars[1]}
  ped(p,camera){

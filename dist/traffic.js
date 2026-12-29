@@ -10,6 +10,24 @@ export function signalState(s,heading,time){let t=(time+s.phase)%36;if(s.crossin
 function projection(x,z,s){let dx=s.b[0]-s.a[0],dz=s.b[1]-s.a[1],t=clamp(((x-s.a[0])*dx+(z-s.a[1])*dz)/(s.l*s.l),0,1),a=lerp(s.a[0],s.b[0],t),b=lerp(s.a[1],s.b[1],t);return {x:a,z:b,t,d:Math.hypot(a-x,b-z),s}}
 const vehicleBody=(v,x=v.x,z=v.z,angle=v.angle)=>body(x,z,angle,...(v.model?bodySize(getVehicle(v.model)):(NPC[v.kind]||NPC.sedan)));
 function pos(e,t){return {x:lerp(e.a[0],e.b[0],t/e.l)-e.dz*e.offset,z:lerp(e.a[1],e.b[1],t/e.l)+e.dx*e.offset}}
+// C1 continuous lane transition around a node. A cubic Hermite/Bezier curve
+// joins the lane offsets with tangents to both roads, instead of sliding
+// linearly toward the next road while rotating in place.
+export function cornerPose(incoming,outgoing,dist){
+ const r=Math.min(6,incoming.l*.44,outgoing.l*.44),t=clamp((dist+r)/(2*r),0,1),u=1-t,k=2*r/3;
+ const a=pos(incoming,incoming.l-r),d=pos(outgoing,r);
+ const b={x:a.x+incoming.dx*k,z:a.z+incoming.dz*k},c={x:d.x-outgoing.dx*k,z:d.z-outgoing.dz*k};
+ const value=(axis)=>u*u*u*a[axis]+3*u*u*t*b[axis]+3*u*t*t*c[axis]+t*t*t*d[axis];
+ const derivative=(axis)=>3*u*u*(b[axis]-a[axis])+6*u*t*(c[axis]-b[axis])+3*t*t*(d[axis]-c[axis]);
+ const dx=derivative('x'),dz=derivative('z');
+ return {x:value('x'),z:value('z'),angle:Math.hypot(dx,dz)>.001?Math.atan2(dx,dz):incoming.angle,r};
+}
+export function trafficPose(v){
+ if(v.prev){const r=Math.min(6,v.prev.l*.44,v.e.l*.44);if(v.u<r)return cornerPose(v.prev,v.e,v.u)}
+ if(v.next){const r=Math.min(6,v.e.l*.44,v.next.l*.44);if(v.e.l-v.u<r)return cornerPose(v.e,v.next,v.u-v.e.l)}
+ return {...pos(v.e,v.u),angle:v.e.angle}
+}
+
 export class CityTraffic{
  constructor(segments,signals,bounds,blocked){this.segments=segments;this.bounds=bounds;this.blocked=blocked;this.edges=[];this.nodes=new Map();this.clock=0;this.seed=15887;this.vehicles=[];this.people=[];
  for(let s of segments){if(s.l<.7||s.w<5.4||!this.inside((s.a[0]+s.b[0])/2,(s.a[1]+s.b[1])/2,90))continue;this.addEdge(s,s.a,s.b);if(!s.oneway)this.addEdge(s,s.b,s.a)}
@@ -22,8 +40,8 @@ export class CityTraffic{
  addEdge(s,a,b){let dx=(b[0]-a[0])/s.l,dz=(b[1]-a[1])/s.l,e={a,b,s,dx,dz,l:s.l,angle:Math.atan2(dx,dz),offset:s.oneway?0:Math.min(2.5,Math.max(.8,s.w*.24)),from:id(a),to:id(b)};this.edges.push(e);if(!this.nodes.has(e.from))this.nodes.set(e.from,[]);this.nodes.get(e.from).push(e)}
  nearSignal(x,z,heading,range=50){let dx=Math.sin(heading),dz=Math.cos(heading),best=null;for(let s of this.signals){let vx=s.x-x,vz=s.z-z,f=vx*dx+vz*dz,lateral=Math.abs(vx*dz-vz*dx);if(f<-.5||f>range||lateral>Math.max(5,s.w*.7))continue;if(!best||f<best.distance)best={signal:s,distance:f,state:signalState(s,heading,this.clock)}}return best}
  next(e){let opts=(this.nodes.get(e.to)||[]).filter(q=>this.inside(q.b[0],q.b[1],40));let forward=opts.filter(q=>q.to!==e.from);if(forward.length)opts=forward;if(!opts.length)return null;return opts.reduce((best,q)=>{let score=Math.cos(angleDiff(q.angle,e.angle))*1.5+(q.s.n&&q.s.n===e.s.n?.9:0)+this.rnd()*1.4;return !best||score>best.score?{score,q}:best},null).q}
- spawnCar(player,i,v){v=v||{id:i,kind:['sedan','hatchback','suv','suv','sedan','minivan'][i%6],model:['nexia','matiz','lexus','palisade','nexia',null][i%6],color:['#e5e5dc','#233744','#507a8b','#b6b9b6','#96574e','#efe9da','#5d615b'][i%7],enabled:true};let pool=this.edges.filter(e=>e.l>4&&Math.min(Math.hypot(e.a[0]-player.x,e.a[1]-player.z),Math.hypot(e.b[0]-player.x,e.b[1]-player.z))<350),best=null;for(let j=0;j<100;j++){let e=pool[Math.floor(this.rnd()*pool.length)];if(!e)break;let u=e.l*(.12+this.rnd()*.76),p=pos(e,u),d=Math.hypot(p.x-player.x,p.z-player.z);if(d<23||d>315||this.blocked(p.x,p.z)||!this.inside(p.x,p.z,-5)||this.vehicles.some(q=>q!==v&&q.active&&q.enabled&&Math.hypot(q.x-p.x,q.z-p.z)<10))continue;let f=(p.x-player.x)*Math.sin(player.angle)+(p.z-player.z)*Math.cos(player.angle),side=Math.abs((p.x-player.x)*Math.cos(player.angle)-(p.z-player.z)*Math.sin(player.angle)),score=(major.has(e.s.t)?3:0)+this.rnd()*3-Math.abs(d-100)*.012+(i<6&&f>20&&side<22?7:0);if(!best||score>best.score)best={e,u,p,score}}
- if(!best){v.active=false;return v}return Object.assign(v,{active:true,e:best.e,u:best.u,...best.p,angle:best.e.angle,velocity:6+this.rnd()*3,cruise:9+this.rnd()*4,braking:false,next:null,indicator:0,wheelPhase:0,steerVisual:0})}
+ spawnCar(player,i,v){v=v||{id:i,kind:['sedan','hatchback','suv','suv','sedan','suv'][i%6],model:['nexia','matiz','lexus','palisade','nexia','palisade'][i%6],color:['#e5e5dc','#233744','#507a8b','#b6b9b6','#96574e','#efe9da','#5d615b'][i%7],enabled:true};let pool=this.edges.filter(e=>e.l>4&&Math.min(Math.hypot(e.a[0]-player.x,e.a[1]-player.z),Math.hypot(e.b[0]-player.x,e.b[1]-player.z))<350),best=null;for(let j=0;j<100;j++){let e=pool[Math.floor(this.rnd()*pool.length)];if(!e)break;let u=e.l*(.12+this.rnd()*.76),p=pos(e,u),d=Math.hypot(p.x-player.x,p.z-player.z);if(d<23||d>315||this.blocked(p.x,p.z)||!this.inside(p.x,p.z,-5)||this.vehicles.some(q=>q!==v&&q.active&&q.enabled&&Math.hypot(q.x-p.x,q.z-p.z)<10))continue;let f=(p.x-player.x)*Math.sin(player.angle)+(p.z-player.z)*Math.cos(player.angle),side=Math.abs((p.x-player.x)*Math.cos(player.angle)-(p.z-player.z)*Math.sin(player.angle)),score=(major.has(e.s.t)?3:0)+this.rnd()*3-Math.abs(d-100)*.012+(i<6&&f>20&&side<22?7:0);if(!best||score>best.score)best={e,u,p,score}}
+ if(!best){v.active=false;return v}return Object.assign(v,{active:true,e:best.e,u:best.u,...best.p,angle:best.e.angle,velocity:6+this.rnd()*3,cruise:9+this.rnd()*4,braking:false,next:null,prev:null,acceleration:0,indicator:0,wheelPhase:0,steerVisual:0})}
  spawnPed(player,i,p){p=p||{id:i,coat:['#a26e4e','#516b7e','#4c6357','#b3aa97','#724657','#997d49','#333b43'][i%7],pants:['#323a46','#55504b','#3f483e'][i%3],skin:['#d0ad91','#b6896b','#c5a180'][i%3],height:1.53+this.rnd()*.3,pace:1+this.rnd()*.45,walk:0,enabled:true};let a,b,crossing=null;
  if(i%6===0){let c=this.crossings.filter(q=>Math.hypot(q.x-player.x,q.z-player.z)<260);if(c.length){let c0=c[Math.floor(this.rnd()*c.length)],off=c0.w/2+.9;a=[c0.x+Math.cos(c0.angle)*off,c0.z-Math.sin(c0.angle)*off];b=[c0.x-Math.cos(c0.angle)*off,c0.z+Math.sin(c0.angle)*off];if(!this.blocked(...a)&&!this.blocked(...b))crossing=c0;else a=null}}
  if(!a){let pool=this.edges.filter(e=>e.l>10&&Math.min(Math.hypot(e.a[0]-player.x,e.a[1]-player.z),Math.hypot(e.b[0]-player.x,e.b[1]-player.z))<230),best=null;for(let j=0;j<74;j++){let e=pool[Math.floor(this.rnd()*pool.length)];if(!e)break;let k=(e.s.w/2+1.35)*(this.rnd()>.5?1:-1),aa=[lerp(e.a[0],e.b[0],.08)-e.dz*k,lerp(e.a[1],e.b[1],.08)+e.dx*k],bb=[lerp(e.a[0],e.b[0],.92)-e.dz*k,lerp(e.a[1],e.b[1],.92)+e.dx*k],x=(aa[0]+bb[0])/2,z=(aa[1]+bb[1])/2,d=Math.hypot(x-player.x,z-player.z);if(d<15||d>200||this.blocked(x,z)||this.blocked(...aa)||this.blocked(...bb))continue;let f=(x-player.x)*Math.sin(player.angle)+(z-player.z)*Math.cos(player.angle),side=Math.abs((x-player.x)*Math.cos(player.angle)-(z-player.z)*Math.sin(player.angle)),score=this.rnd()*2+(major.has(e.s.t)?2:0)-Math.abs(d-65)*.01+(i<8&&f>5&&side<20?6:0);if(!best||score>best.score)best={aa,bb,score}}
@@ -48,14 +66,23 @@ export class CityTraffic{
    if(qr<13&&(qr<remaining-2||(Math.abs(qr-remaining)<=2&&q.id<v.id)))target=Math.min(target,Math.sqrt(4*Math.max(0,remaining-4.5)));
   }
  }
- if(v.next&&Math.abs(angleDiff(v.next.angle,e.angle))>.7&&e.l-v.u<10)target=Math.min(target,5);let old=v.velocity;v.velocity=Math.max(0,v.velocity+clamp(target-v.velocity,-7.2*dt,2.7*dt));v.braking=v.velocity<old-.02||target<.7;const before={e:v.e,u:v.u,next:v.next,x:v.x,z:v.z,angle:v.angle};v.u+=v.velocity*dt;let count=0;while(v.u>=v.e.l&&count++<10){let q=v.next||this.next(v.e);if(!q){v.active=false;break}v.u-=v.e.l;v.e=q;v.next=null}if(v.active){
-  let p=pos(v.e,v.u),f=1-Math.exp(-dt*9),x=lerp(v.x,p.x,f),z=lerp(v.z,p.z,f),angle=v.angle+angleDiff(v.e.angle,v.angle)*f;
+ if(v.next&&Math.abs(angleDiff(v.next.angle,e.angle))>.7&&e.l-v.u<10)target=Math.min(target,3.8);
+ if(v.prev&&v.u<Math.min(6,v.prev.l*.44,v.e.l*.44)&&Math.abs(angleDiff(v.e.angle,v.prev.angle))>.55)target=Math.min(target,4.2);
+ const old=v.velocity,desired=clamp((target-old)*1.8,-5.2,1.75);
+ v.acceleration=(v.acceleration||0)+clamp(desired-(v.acceleration||0),-9*dt,5*dt);
+ v.velocity=Math.max(0,old+v.acceleration*dt);if((target-old)*(target-v.velocity)<=0){v.velocity=target;v.acceleration=0}
+ v.braking=v.acceleration<-.35||target<.7;const before={e:v.e,u:v.u,next:v.next,prev:v.prev,x:v.x,z:v.z,angle:v.angle};v.u+=v.velocity*dt;let count=0;while(v.u>=v.e.l&&count++<10){let q=v.next||this.next(v.e);if(!q){v.active=false;break}v.u-=v.e.l;v.prev=v.e;v.e=q;v.next=null}if(v.active){
+  let p=trafficPose(v),x=p.x,z=p.z,angle=p.angle;
+  // Avoid a one-frame snap following an obstruction or a route change.
+  let jump=Math.hypot(x-v.x,z-v.z),maxStep=Math.max(.035,v.velocity*dt*1.75);
+  if(jump>maxStep){x=lerp(v.x,x,maxStep/jump);z=lerp(v.z,z,maxStep/jump);angle=v.angle+clamp(angleDiff(angle,v.angle),-1.25*dt,1.25*dt)}
+  if(v.velocity<.03){x=v.x;z=v.z;angle=v.angle}
   const nextBody=vehicleBody(v,x,z,angle),currentBody=vehicleBody(v),playerBody=body(player.x,player.z,player.angle,player.halfW,player.halfL);
   // A vehicle may back away from an existing overlap, but never deepen it.
   const worsens=b=>{const before=rectangleDepth(currentBody,b),after=rectangleDepth(nextBody,b);return after>0&&after>=before};
   if(worsens(playerBody)||cars.some(q=>q!==v&&q.active&&Math.abs(q.x-x)<6&&Math.abs(q.z-z)<6&&worsens(vehicleBody(q)))||people.some(q=>circleHits(nextBody,q.x,q.z,.32)&&!circleHits(currentBody,q.x,q.z,.32))){
-   Object.assign(v,before);v.velocity=0;v.braking=true;
-  }else{const delta=angleDiff(angle,v.angle);v.steerVisual=lerp(v.steerVisual||0,clamp(delta/Math.max(dt,.001)*.20,-.5,.5),Math.min(dt*7,1));v.wheelPhase=((v.wheelPhase||0)+Math.hypot(x-v.x,z-v.z)/(v.model?getVehicle(v.model).radius:.355))% (Math.PI*2);v.x=x;v.z=z;v.angle=angle}
+   Object.assign(v,before);v.velocity=0;v.acceleration=0;v.braking=true;
+  }else{const delta=angleDiff(angle,v.angle);v.steerVisual=lerp(v.steerVisual||0,clamp(Math.atan(delta/Math.max(dt,.001)*(v.model?getVehicle(v.model).wheelbase:2.65)/Math.max(.8,v.velocity)),-.5,.5),Math.min(dt*7,1));v.wheelPhase=((v.wheelPhase||0)+Math.hypot(x-v.x,z-v.z)/(v.model?getVehicle(v.model).radius:.355))% (Math.PI*2);v.x=x;v.z=z;v.angle=angle}
  }}
  }
  collides(x,z,angle=0,halfW,halfL){
