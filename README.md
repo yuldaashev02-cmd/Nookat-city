@@ -56,3 +56,10 @@ Keep the main branch playable. Make features on separate branches and open pull 
 - View-dependent sprites in Canvas; WebGL maintains near-field 3D actors and uses photo-style distant actors. Existing cockpit, taxi, actual OSM geometry, and pedestrian/traffic logic remain intact.
 - WebP assets replace PNG loading at runtime without removing the original sources. Static decorative geometry is batched, and lane markings stop short of multi-road junctions.
 - Physics and traffic logic (including collision and yielding issues from the v0.5 review) are separate work. Pedestrian sprites have limited poses and the mountain panorama is not geographically surveyed.
+
+### v0.7 — mobile driving and collision update
+- Multi-pointer driving, cancellation/blur recovery and iOS long-press selection suppression.
+- Steering uses a wheelbase-based model with capped lateral acceleration; service braking is gradual, reverse engages after a short hold, shoulder deceleration is progressive.
+- Player collision checks use the whole oriented car body against mapped building polygons, NPC bodies and pedestrians. Traffic has basic junction priority and stops with its front bumper behind the signal line.
+- Very narrow roads remain accessible to the player but are excluded from NPC routes to avoid opposing traffic deadlock. Junction markings are trimmed more generously and the taxi panel can be collapsed without cancelling the fare.
+- Regression tests: `node --test tests/physics.test.mjs` (8 tests). Canvas browser smoke-test: exterior, cockpit, keyboard acceleration, on-screen gas, taxi order and compact panel. Real iOS multi-touch and WebGL were not verified. This is still an approximate map-based simulator, not a geographically surveyed or AAA-quality scene.
