@@ -73,3 +73,11 @@ Keep the main branch playable. Make features on separate branches and open pull 
 - Run regression suite: `node --test tests/*.test.mjs` (12 tests).
 
 - GitHub stores the four new generated WebP assets as .webp.b64 because the connected GitHub client accepts UTF-8 text. The image loader falls back to decoding these assets directly when .webp is absent. The deployed build uses normal binary WebP files. For local materialization, run `python materialize_v08.py` from the repository root (optional).
+
+### v0.9 — animated living streets
+- Two original four-frame walking atlases with front, rear and side views. Walking phases follow traveled distance; pedestrians pause at red crossings or when blocked. Six photographed-style foliage types and shop/market imagery are illustrative, not verified current photos.
+- Traffic turning indicators, wheel rotation in volumetric cars, driver-operated signals (Q/E/H or on-screen controls), and wind animation in Canvas. Toggle optional rain with B or Settings; the wet-road appearance, moving drops and cockpit wipers are visual effects, not a change to traction. Map, named landmarks, taxi and physics are retained.
+- The existing photo-based scenery remains an approximation. The atlases are original generated images, not copied game assets. Run `node --test tests/*.test.mjs`.
+
+- GitHub uses .webp.b64 for the four new assets. The game automatically loads them; optionally run `python materialize_v09.py` from the repository root.
+- Verified 16 Node regression tests and Canvas browser driving/cockpit/rain/signals. WebGL and real iOS devices need additional testing.

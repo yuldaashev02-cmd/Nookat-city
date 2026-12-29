@@ -1,5 +1,6 @@
 // Original photographic-style atlas renderer. Geographic coordinates remain in nookat-map.json.
 import {loadImage} from './cockpit.js';
+import {gaitPose} from './motion.js';
 const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
 function canvas(w,h){const c=document.createElement('canvas');c.width=w;c.height=h;return c}
 function tiles(source,cols,rows,actor=false,person=false){
@@ -49,9 +50,11 @@ export function paintFacade(ctx,im,p,night,depths=null){
  ctx.restore();return true
 }
 export class PhotoVisuals{
- constructor(){this.cars=[];this.people=[];this.facades=[];this.sky=null;this.cache=new Map();this.maps=new Map()}
+ constructor(){this.cars=[];this.people=[];this.walkers=[];this.flora=[];this.market=[];this.facades=[];this.sky=null;this.cache=new Map();this.maps=new Map()}
  async load(){
-  const [cars,oldFacades,people,sky,newFacades,chase]=await Promise.all(['cars-photo','facades-photo','people-photo','sky-photo','facades-v08','chase-v08'].map(n=>loadImage('./assets/'+n+'.webp')));
+  const [cars,oldFacades,people,sky,newFacades,chase,walkA,walkB,flora,market]=await Promise.all(['cars-photo','facades-photo','people-photo','sky-photo','facades-v08','chase-v08','walk-man-v09','walk-woman-v09','flora-v09','market-v09'].map(n=>loadImage('./assets/'+n+'.webp')));
+  this.walkers=[walkA,walkB].map(source=>{const a=tiles(source,4,3,true,true);if(a.length!==12)return [];for(let row=0;row<3;row++){let frames=a.slice(row*4,row*4+4);if(frames.some(x=>!x))continue;let aspect=Math.max(...frames.map(x=>x.width/x.height)),h=260,w=Math.ceil(aspect*h);for(let k=0;k<4;k++){let im=frames[k],cv=canvas(w,h),ww=im.width*h/im.height;cv.getContext('2d').drawImage(im,(w-ww)/2,0,ww,h);a[row*4+k]=cv}}return a});
+  this.flora=tiles(flora,3,2,true,false);this.market=tiles(market,3,2);
   const facades=newFacades||oldFacades;this.chase=tiles(chase,1,1,true)[0];
   this.cars=tiles(cars,3,2,true);this.people=tiles(people,3,2,true,true);this.facades=tiles(facades,newFacades?3:2,newFacades?3:2);this.sky=sky;this.facadeAtlas=facades
  }
@@ -77,6 +80,8 @@ export class PhotoVisuals{
  }
  ped(p,camera){
   const dx=camera.x-p.x,dz=camera.z-p.z,len=Math.hypot(dx,dz)||1,dot=(dx*Math.sin(p.angle)+dz*Math.cos(p.angle))/len;
+  const gait=gaitPose(p.walk,p.walking,p.angle,dx,dz),kind=p.id%2,im2=this.walkers[kind]?.[gait.index];
+  if(im2)return {im:im2,key:'walk'+kind+'-'+gait.index,index:gait.row,flip:gait.flip,animated:true};
   const index=(p.id%2?3:0)+(dot>.62?0:dot<-.62?1:2),im=this.people[index];
   return im?{im,key:'p'+index,index,flip:index%3===2&&dx*Math.cos(p.angle)-dz*Math.sin(p.angle)<0}:null
  }
