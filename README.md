@@ -63,3 +63,13 @@ Keep the main branch playable. Make features on separate branches and open pull 
 - Player collision checks use the whole oriented car body against mapped building polygons, NPC bodies and pedestrians. Traffic has basic junction priority and stops with its front bumper behind the signal line.
 - Very narrow roads remain accessible to the player but are excluded from NPC routes to avoid opposing traffic deadlock. Junction markings are trimmed more generously and the taxi panel can be collapsed without cancelling the fare.
 - Regression tests: `node --test tests/physics.test.mjs` (8 tests). Canvas browser smoke-test: exterior, cockpit, keyboard acceleration, on-screen gas, taxi order and compact panel. Real iOS multi-touch and WebGL were not verified. This is still an approximate map-based simulator, not a geographically surveyed or AAA-quality scene.
+
+### v0.8 — photographic streets and premium cabin
+- Nine original photo-style facade tiles (plaster, brick, gates, shops, and two-story commercial/residential surfaces), selected deterministically by mapped category and approximate height. Existing named landmark models and the OSM footprint data are unchanged.
+- New asphalt, block-paver, gravel and sparse-grass materials. Where OSM specifies compacted, sand or other unpaved surfaces, the simulated road finish now follows that tag. Decorative sidewalks, curbs and lamps on major streets are illustrative, leave junctions clear, and do not alter the driving graph.
+- A premium leather/wood/metal cockpit option alongside the classic cabin; existing functional instrument dials, wheel, mirror and live navigation retained. The rearview illustration remains a simplified secondary rendering.
+- A more detailed chase-view sedan image in Canvas; WebGL retains its volumetric car with reflective materials. All new photo-style content is AI-generated (not survey photos); specific real vehicle make/model is not asserted.
+- Sources and geographic accuracy: original OpenStreetMap attribution and archived bazaar photo remain; shop facades and exact street furniture are not field-verified. No game or proprietary 3D assets were copied.
+- Run regression suite: `node --test tests/*.test.mjs` (12 tests).
+
+- GitHub stores the four new generated WebP assets as .webp.b64 because the connected GitHub client accepts UTF-8 text. The image loader falls back to decoding these assets directly when .webp is absent. The deployed build uses normal binary WebP files. For local materialization, run `python materialize_v08.py` from the repository root (optional).

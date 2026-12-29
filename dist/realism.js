@@ -24,7 +24,7 @@ function tiles(source,cols,rows,actor=false,person=false){
  return out
 }
 export function wallTiles(a,b,height,style){
- const len=Math.hypot(a[0]-b[0],a[1]-b[1]),n=Math.max(1,Math.min(24,Math.round(len/(style===3?9:7))));
+ const len=Math.hypot(a[0]-b[0],a[1]-b[1]),n=Math.max(1,Math.min(24,Math.round(len/([2,8].includes(style)?8:6.5))));
  const at=(t,y)=>[a[0]+(b[0]-a[0])*t,y,a[1]+(b[1]-a[1])*t];
  return Array.from({length:n},(_,i)=>[at(i/n,.015),at((i+1)/n,.015),at((i+1)/n,height),at(i/n,height)])
 }
@@ -37,26 +37,30 @@ function triangle(ctx,im,s,p){
  ctx.save();ctx.beginPath();ctx.moveTo(...A);ctx.lineTo(...B);ctx.lineTo(...C);ctx.closePath();ctx.clip();
  ctx.transform(xx,xy,yx,yy,A[0]-xx*a[0]-yx*a[1],A[1]-xy*a[0]-yy*a[1]);ctx.drawImage(im,0,0);ctx.restore()
 }
-export function paintFacade(ctx,im,p,night){
+export function paintFacade(ctx,im,p,night,depths=null){
  if(!im||p.length!==4)return false;
  const w=im.width,h=im.height;
  ctx.save();if(night)ctx.filter='brightness(.32) saturate(.7)';
- triangle(ctx,im,[[0,h],[w,h],[w,0]],[p[0],p[1],p[2]]);
- triangle(ctx,im,[[0,h],[w,0],[0,0]],[p[0],p[2],p[3]]);
+ // Adaptive subdivision corrects the obvious diagonal stretch of a single affine quad.
+ const span=Math.max(Math.abs(p[1][0]-p[0][0]),Math.abs(p[3][1]-p[0][1]));
+ const subdiv=depths&&span>70&&Math.max(...depths)/Math.max(.01,Math.min(...depths))>1.24?2:1;
+ function point(u,v){const k=[(1-u)*(1-v),u*(1-v),u*v,(1-u)*v];let den=0,x=0,y=0;for(let i=0;i<4;i++){let t=k[i]*(depths?.[i]||1);den+=t;x+=p[i][0]*t;y+=p[i][1]*t}return [x/den,y/den]}
+ for(let i=0;i<subdiv;i++)for(let j=0;j<subdiv;j++){let u=i/subdiv,v=j/subdiv,U=(i+1)/subdiv,V=(j+1)/subdiv;let a=[u*w,(1-v)*h],b=[U*w,(1-v)*h],c=[U*w,(1-V)*h],d=[u*w,(1-V)*h];let A=point(u,v),B=point(U,v),C=point(U,V),D=point(u,V);triangle(ctx,im,[a,b,c],[A,B,C]);triangle(ctx,im,[a,c,d],[A,C,D])}
  ctx.restore();return true
 }
 export class PhotoVisuals{
  constructor(){this.cars=[];this.people=[];this.facades=[];this.sky=null;this.cache=new Map();this.maps=new Map()}
  async load(){
-  const [cars,facades,people,sky]=await Promise.all(['cars-photo','facades-photo','people-photo','sky-photo'].map(n=>loadImage('./assets/'+n+'.webp')));
-  this.cars=tiles(cars,3,2,true);this.people=tiles(people,3,2,true,true);this.facades=tiles(facades,2,2);this.sky=sky;this.facadeAtlas=facades
+  const [cars,oldFacades,people,sky,newFacades,chase]=await Promise.all(['cars-photo','facades-photo','people-photo','sky-photo','facades-v08','chase-v08'].map(n=>loadImage('./assets/'+n+'.webp')));
+  const facades=newFacades||oldFacades;this.chase=tiles(chase,1,1,true)[0];
+  this.cars=tiles(cars,3,2,true);this.people=tiles(people,3,2,true,true);this.facades=tiles(facades,newFacades?3:2,newFacades?3:2);this.sky=sky;this.facadeAtlas=facades
  }
  car(v,camera,chase=false){
   const dx=camera.x-v.x,dz=camera.z-v.z,len=Math.hypot(dx,dz)||1;
   const dot=clamp((dx*Math.sin(v.angle)+dz*Math.cos(v.angle))/len,-1,1),ang=Math.acos(dot)*180/Math.PI;
   const index=chase?5:ang<22?0:ang<67?1:ang<113?2:ang<158?3:4;
-  const src=this.cars[index];if(!src)return null;
-  const color=v.color||'#eeeeee',key=index+'|'+color;
+  const useChase=chase&&!!this.chase,src=useChase?this.chase:this.cars[index];if(!src)return null;
+  const color=v.color||'#eeeeee',key=(useChase?'chase':index)+'|'+color;
   let im=this.cache.get(key);
   if(!im){
    im=canvas(src.width,src.height);let ctx=im.getContext('2d',{willReadFrequently:true});ctx.drawImage(src,0,0);
@@ -69,7 +73,7 @@ export class PhotoVisuals{
    }
    if(this.cache.size>120)this.cache.clear();this.cache.set(key,im)
   }
-  return {im,key,index,flip:(index===1||index===2||index===3)&&dx*Math.cos(v.angle)-dz*Math.sin(v.angle)>0}
+  return {im,key,index,chase:useChase,flip:(index===1||index===2||index===3)&&dx*Math.cos(v.angle)-dz*Math.sin(v.angle)>0}
  }
  ped(p,camera){
   const dx=camera.x-p.x,dz=camera.z-p.z,len=Math.hypot(dx,dz)||1,dot=(dx*Math.sin(p.angle)+dz*Math.cos(p.angle))/len;
