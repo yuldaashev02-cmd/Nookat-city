@@ -44,28 +44,28 @@ export function polygonHits(b,poly){
  return contains;
 }
 const toward=(v,target,delta)=>v+clamp(target-v,-delta,delta);
-export function stepDrive(state,input,dt,offRoad=false){
+export function stepDrive(state,input,dt,offRoad=false,profile=null){
  let {speed,steer,heading,brakeHold=0}=state;
  const {gas,brake,hard,turn}=input;
  // Service brake stops at zero; a deliberate continued hold engages reverse.
  if(hard||(brake&&gas)){
   speed=toward(speed,0,(offRoad?5.0:8.6)*dt);brakeHold=0;
  }else if(brake){
-  if(speed>.04){speed=Math.max(0,speed-(offRoad?4.0:7.0)*dt);brakeHold=0}
+  if(speed>.04){speed=Math.max(0,speed-(offRoad?4.0:(profile?.brake||7.0))*dt);brakeHold=0}
   else{brakeHold+=dt;if(brakeHold>.30)speed=Math.max(-5.5,speed-2.5*dt)}
  }else if(gas){
   brakeHold=0;
   if(speed<0)speed=Math.min(0,speed+5.8*dt);
-  else speed+=Math.max(.12,3.9*(1-speed/46))*dt;
+  else speed+=Math.max(.12,(profile?.accel||3.9)*(1-speed/((profile?.maxSpeed||44)+2)))*dt;
  }else{
   brakeHold=0;speed=toward(speed,0,(.32+.025*Math.abs(speed)+(offRoad?1.2:0))*dt);
  }
  // Avoid discontinuous speed truncation on the shoulder. Lose speed progressively.
  if(offRoad&&speed>13)speed=Math.max(13,speed-4.8*dt);
- speed=clamp(speed,-5.5,44);
+ speed=clamp(speed,-5.5,profile?.maxSpeed||44);
  if(Math.abs(speed)<.025)speed=0;
  steer=toward(steer,turn,2.8*dt);
- const wheelbase=2.66,grip=offRoad?3.2:5.8;
+ const wheelbase=profile?.wheelbase||2.66,grip=offRoad?3.2:(profile?.grip||5.8);
  const maxAngle=Math.min(.49,Math.atan(grip*wheelbase/Math.max(1,speed*speed)));
  const wheelAngle=steer*maxAngle;
  const yaw=-speed*Math.tan(wheelAngle)/wheelbase;
