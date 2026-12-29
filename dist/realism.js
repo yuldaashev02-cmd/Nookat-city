@@ -1,14 +1,16 @@
 // Original photographic-style atlas renderer. Geographic coordinates remain in nookat-map.json.
 import {loadImage} from './cockpit.js';
 import {gaitPose} from './motion.js';
+import {VEHICLE_IDS,getVehicle} from './vehicles.js';
 const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
 function canvas(w,h){const c=document.createElement('canvas');c.width=w;c.height=h;return c}
-function tiles(source,cols,rows,actor=false,person=false){
+function tiles(source,cols,rows,actor=false,person=false,cuts=null){
  if(!source)return [];
- const w=Math.floor(source.width/cols),h=Math.floor(source.height/rows),out=[];
+ const cell=Math.floor(source.width/cols),h=Math.floor(source.height/rows),out=[];
  for(let i=0;i<cols*rows;i++){
+  const col=i%cols,row=Math.floor(i/cols),left=cuts?Math.round(cuts[row][col]*source.width/1536):col*cell,right=cuts?Math.round(cuts[row][col+1]*source.width/1536):(col+1)*cell,w=right-left;
   const cv=canvas(w,h),ctx=cv.getContext('2d',{willReadFrequently:actor});
-  ctx.drawImage(source,(i%cols)*w,Math.floor(i/cols)*h,w,h,0,0,w,h);
+  ctx.drawImage(source,left,row*h,w,h,0,0,w,h);
   if(!actor){out.push(cv);continue}
   const pixels=ctx.getImageData(0,0,w,h),a=pixels.data;
   // Generated portraits include a slightly translucent studio matte. Remove it at draw time.
@@ -24,6 +26,8 @@ function tiles(source,cols,rows,actor=false,person=false){
  }
  return out
 }
+// Hand-aligned crop boundaries keep all six generated car angles intact.
+const CAR_CUTS={matiz:[[0,446,982,1536],[0,547,1048,1536]],nexia:[[0,495,1015,1536],[0,524,1050,1536]],lexus:[[0,486,1015,1536],[0,517,1041,1536]],palisade:[[0,490,1008,1536],[0,524,1045,1536]]};
 export function wallTiles(a,b,height,style){
  const len=Math.hypot(a[0]-b[0],a[1]-b[1]),n=Math.max(1,Math.min(24,Math.round(len/([2,8].includes(style)?8:6.5))));
  const at=(t,y)=>[a[0]+(b[0]-a[0])*t,y,a[1]+(b[1]-a[1])*t];
@@ -50,10 +54,11 @@ export function paintFacade(ctx,im,p,night,depths=null){
  ctx.restore();return true
 }
 export class PhotoVisuals{
- constructor(){this.cars=[];this.people=[];this.walkers=[];this.flora=[];this.market=[];this.facades=[];this.sky=null;this.cache=new Map();this.maps=new Map()}
+ constructor(){this.cars=[];this.modelCars={};this.people=[];this.walkers=[];this.flora=[];this.market=[];this.facades=[];this.sky=null;this.cache=new Map();this.maps=new Map()}
  async load(){
   const [cars,oldFacades,people,sky,newFacades,chase,walkA,walkB,flora,market]=await Promise.all(['cars-photo','facades-photo','people-photo','sky-photo','facades-v08','chase-v08','walk-man-v09','walk-woman-v09','flora-v09','market-v09'].map(n=>loadImage('./assets/'+n+'.webp')));
   this.walkers=[walkA,walkB].map(source=>{const a=tiles(source,4,3,true,true);if(a.length!==12)return [];for(let row=0;row<3;row++){let frames=a.slice(row*4,row*4+4);if(frames.some(x=>!x))continue;let aspect=Math.max(...frames.map(x=>x.width/x.height)),h=260,w=Math.ceil(aspect*h);for(let k=0;k<4;k++){let im=frames[k],cv=canvas(w,h),ww=im.width*h/im.height;cv.getContext('2d').drawImage(im,(w-ww)/2,0,ww,h);a[row*4+k]=cv}}return a});
+  const models=await Promise.all(VEHICLE_IDS.map(id=>loadImage('./assets/car-'+id+'-v10.webp')));for(let i=0;i<VEHICLE_IDS.length;i++){const id=VEHICLE_IDS[i];this.modelCars[id]=tiles(models[i],3,2,true,false,CAR_CUTS[id])}const m=this.modelCars.matiz?.[1];if(m){const cv=canvas(m.width,m.height),ctx=cv.getContext("2d");ctx.translate(m.width,0);ctx.scale(-1,1);ctx.drawImage(m,0,0);this.modelCars.matiz[1]=cv}
   this.flora=tiles(flora,3,2,true,false);this.market=tiles(market,3,2);
   const facades=newFacades||oldFacades;this.chase=tiles(chase,1,1,true)[0];
   this.cars=tiles(cars,3,2,true);this.people=tiles(people,3,2,true,true);this.facades=tiles(facades,newFacades?3:2,newFacades?3:2);this.sky=sky;this.facadeAtlas=facades
@@ -62,8 +67,8 @@ export class PhotoVisuals{
   const dx=camera.x-v.x,dz=camera.z-v.z,len=Math.hypot(dx,dz)||1;
   const dot=clamp((dx*Math.sin(v.angle)+dz*Math.cos(v.angle))/len,-1,1),ang=Math.acos(dot)*180/Math.PI;
   const index=chase?5:ang<22?0:ang<67?1:ang<113?2:ang<158?3:4;
-  const useChase=chase&&!!this.chase,src=useChase?this.chase:this.cars[index];if(!src)return null;
-  const color=v.color||'#eeeeee',key=(useChase?'chase':index)+'|'+color;
+  const model=v.model&&this.modelCars[v.model]?.[index]?v.model:null,useChase=chase&&!!(model||this.chase),src=model?this.modelCars[model][index]:useChase?this.chase:this.cars[index];if(!src)return null;
+  const color=v.color||'#eeeeee',key=(model||'legacy')+'|'+(useChase?'chase':index)+'|'+color;
   let im=this.cache.get(key);
   if(!im){
    im=canvas(src.width,src.height);let ctx=im.getContext('2d',{willReadFrequently:true});ctx.drawImage(src,0,0);
@@ -76,8 +81,9 @@ export class PhotoVisuals{
    }
    if(this.cache.size>120)this.cache.clear();this.cache.set(key,im)
   }
-  return {im,key,index,chase:useChase,flip:(index===1||index===2||index===3)&&dx*Math.cos(v.angle)-dz*Math.sin(v.angle)>0}
+  return {im,key,index,model,chase:useChase,flip:(index===1||index===2||index===3)&&(model?dx*Math.cos(v.angle)-dz*Math.sin(v.angle)<0:dx*Math.cos(v.angle)-dz*Math.sin(v.angle)>0)}
  }
+ preview(id){return this.modelCars[id]?.[1]||this.cars[1]}
  ped(p,camera){
   const dx=camera.x-p.x,dz=camera.z-p.z,len=Math.hypot(dx,dz)||1,dot=(dx*Math.sin(p.angle)+dz*Math.cos(p.angle))/len;
   const gait=gaitPose(p.walk,p.walking,p.angle,dx,dz),kind=p.id%2,im2=this.walkers[kind]?.[gait.index];
