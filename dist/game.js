@@ -2,12 +2,14 @@ import * as T from './three.module.js';
 import {CityTraffic,signalState} from './traffic.js';
 import {Cockpit,loadImage} from './cockpit.js';
 import {PhotoVisuals,wallTiles,paintFacade} from './realism.js';
+import {body,polygonHits,stepDrive} from './physics.js';
 const visuals=new PhotoVisuals(),staticBoxes=[],junctions=new Map();
 const $=id=>document.getElementById(id), TAU=Math.PI*2;
 const clamp=(v,a,b)=>Math.max(a,Math.min(b,v)),mix=(a,b,t)=>a+(b-a)*t;
 const distance=(a,b)=>Math.hypot(a[0]-b[0],a[1]-b[1]);
 let data,scene,renderer,camera,car,bodyMat,hemi,sun,night=false,lights=[],roadSegments=[],roadGrid=new Map(),buildingGrid=new Map(),graph=new Map(),route=[],goal=null,goalName='',marker=null,routeObj=null;
 let px=0,pz=0,heading=0,speed=0,camMode=1,started=false,modal=true,keys={},touch={},last=0,uiTick=0,currentRoad=null,toastTimer,camReady=false,mobile=matchMedia('(pointer:coarse)').matches;
+let brakeHold=0;const activePointers=new Map();
 let initial,worldBounds,miniCtx=$('miniMap').getContext('2d'),bigCtx=$('bigMap').getContext('2d'),bigTransform;
 let software=false,softTrees=[],photoAtlas=null,photoTree=null,cockpit=null,steerVisual=0,gasVisual=false,playerHeadlamps=[],playerBrakeMat=null;let stats={dist:0};let prevDrawTime=0,prevDrawState='';let seed=2034;function rand(){seed=(seed*1664525+1013904223)>>>0;return seed/4294967296}
 const roadWidths={trunk:8.6,trunk_link:5.6,secondary:8.2,tertiary:7.2,residential:5.7,unclassified:5.6,service:4,road:5,living_street:5,track:3.6};
@@ -184,6 +186,14 @@ function gridAround(grid,x,z,r=1,cell=70){let a=[],seen=new Set();let i0=Math.fl
 function closestOn(x,z,s){const dx=s.b[0]-s.a[0],dz=s.b[1]-s.a[1],len2=dx*dx+dz*dz;const t=clamp(((x-s.a[0])*dx+(z-s.a[1])*dz)/(len2||1),0,1);let qx=s.a[0]+t*dx,qz=s.a[1]+t*dz;return{x:qx,z:qz,d:Math.hypot(x-qx,z-qz),s,t}}
 function nearestRoad(x,z,major=false){let segments=gridAround(roadGrid,x,z,1);if(!segments.length)segments=roadSegments;let best=null;for(let s of segments){if(major&&!mainTypes.has(s.t))continue;let p=closestOn(x,z,s);if(!best||p.d<best.d)best=p}if(!best&&major)return nearestRoad(x,z,false);if(!best||best.d>130){for(let s of roadSegments){if(major&&!mainTypes.has(s.t))continue;let p=closestOn(x,z,s);if(!best||p.d<best.d)best=p}}return best}
 function pointIn(x,z,p){let b=false;for(let i=0,j=p.length-1;i<p.length;j=i++){let a=p[i],c=p[j];if((a[1]>z)!==(c[1]>z)&&x<(c[0]-a[0])*(z-a[1])/(c[1]-a[1])+a[0])b=!b}return b}
+function collidesBuilding(x,z,angle){
+ const carBody=body(x,z,angle);
+ for(const b of gridAround(buildingGrid,x,z,1)){
+  if(x<b.minX-2.6||x>b.maxX+2.6||z<b.minZ-2.6||z>b.maxZ+2.6)continue;
+  if(polygonHits(carBody,b.p))return true;
+ }
+ return false;
+}
 function blocked(x,z){for(let b of gridAround(buildingGrid,x,z,0)){if(x>=b.minX&&x<=b.maxX&&z>=b.minZ&&z<=b.maxZ&&pointIn(x,z,b.p))return true}return false}
 function nodeId(p){return p[0]+','+p[1]}
 function connect(a,b){let ka=nodeId(a),kb=nodeId(b),w=distance(a,b);if(!graph.has(ka))graph.set(ka,{p:a,e:[]});if(!graph.has(kb))graph.set(kb,{p:b,e:[]});graph.get(ka).e.push([kb,w]);graph.get(kb).e.push([ka,w])}
@@ -198,7 +208,7 @@ function makeGround(){
  for(let k=0;k<ring.length;k++){heights[k]=[];for(let i=0;i<n;i++){let a=i*TAU/n;heights[k][i]= k===0?0:Math.max(0,Math.sin(a*3+.6)*80+Math.sin(a*7)*37+Math.sin(a*11+1.5)*24+(k===1?65:k===2?150:100)+(Math.max(0,Math.sin(a-1.4))*120)+rand()*35)}}
  for(let k=0;k<ring.length-1;k++)for(let i=0;i<n;i++){let j=(i+1)%n,a=i*TAU/n,b=j*TAU/n,pt=(r,a,h)=>[Math.cos(a)*r,h,Math.sin(a)*r];let col=C(k===0?'#889779':k===1?'#89988a':'#859393').multiplyScalar(.94+rand()*.13);hill.quad(pt(ring[k],a,heights[k][i]),pt(ring[k+1],a,heights[k+1][i]),pt(ring[k+1],b,heights[k+1][j]),pt(ring[k],b,heights[k][j]),col)}hill.mesh(groundMat())
 }
-function markingTrim(p){return (junctions.get(nodeId(p))?.size||0)>2?4.8:0}
+function markingTrim(p){return (junctions.get(nodeId(p))?.size||0)>2?6.8:0}
 function makeRoads(){
  for(const r of data.roads)for(let i=1;i<r.p.length;i++){const a=nodeId(r.p[i-1]),b=nodeId(r.p[i]);if(!junctions.has(a))junctions.set(a,new Set());if(!junctions.has(b))junctions.set(b,new Set());junctions.get(a).add(b);junctions.get(b).add(a)}
 
@@ -308,7 +318,18 @@ function followShadows(){if(!software&&renderer.shadowMap.enabled){let x=Math.ro
 function daySky(){if(software)return;if(visuals.sky){const tex=new T.Texture(visuals.sky);tex.mapping=T.EquirectangularReflectionMapping;tex.colorSpace=T.SRGBColorSpace;tex.needsUpdate=true;scene.userData.sky=tex;scene.background=tex;scene.environment=tex;scene.environmentIntensity=.50;return}let c=document.createElement('canvas');c.width=1024;c.height=512;let ctx=c.getContext('2d'),g=ctx.createLinearGradient(0,0,0,512);g.addColorStop(0,'#377dab');g.addColorStop(.36,'#a8cde0');g.addColorStop(.5,'#d9e3d8');g.addColorStop(.7,'#adb69c');g.addColorStop(1,'#65705e');ctx.fillStyle=g;ctx.fillRect(0,0,1024,512);for(let k=0;k<18;k++){let x=rand()*1024,y=70+rand()*150;for(let j=0;j<8;j++){let xx=x+rand()*110-55,yy=y+rand()*25-12,r=18+rand()*50,gr=ctx.createRadialGradient(xx,yy,0,xx,yy,r);gr.addColorStop(0,'rgba(246,248,245,.22)');gr.addColorStop(1,'rgba(246,248,245,0)');ctx.fillStyle=gr;ctx.save();ctx.translate(xx,yy);ctx.scale(1,.32);ctx.translate(-xx,-yy);ctx.fillRect(xx-r,yy-r,r*2,r*2);ctx.restore()}}let tex=new T.CanvasTexture(c);tex.mapping=T.EquirectangularReflectionMapping;tex.colorSpace=T.SRGBColorSpace;scene.userData.sky=tex;scene.background=tex;scene.environment=tex;scene.environmentIntensity=.50}
 
 function initSpawn(){let n=nearestRoad(-100,16,true)||nearestRoad(0,0);let s=n.s;heading=Math.atan2(s.b[0]-s.a[0],s.b[1]-s.a[1]);if(Math.sin(heading)<0)heading+=Math.PI;px=n.x-Math.cos(heading)*Math.min(1.8,s.w*.23);pz=n.z+Math.sin(heading)*Math.min(1.8,s.w*.23);initial={px,pz,heading};currentRoad=nearestRoad(px,pz)}
-function setPosition(resetAll=false){let n=resetAll?null:nearestRoad(px,pz);if(n&&n.d<200){px=n.x;pz=n.z;let h=Math.atan2(n.s.b[0]-n.s.a[0],n.s.b[1]-n.s.a[1]);if(Math.cos(heading-h)<0)h+=Math.PI;heading=h}else{({px,pz,heading}=initial)}speed=0;camReady=false;showToast('Avtomobil yo‘lga qaytarildi')}
+function setPosition(resetAll=false){
+ let n=resetAll?null:nearestRoad(px,pz);let target=initial;
+ if(n&&n.d<200){
+  let h=Math.atan2(n.s.b[0]-n.s.a[0],n.s.b[1]-n.s.a[1]);if(Math.cos(heading-h)<0)h+=Math.PI;
+  const lane=Math.min(1.8,n.s.w*.23);
+  for(const shift of [0,4,-4,8,-8,12,-12,20,-20]){
+   const x=n.x-Math.cos(h)*lane+Math.sin(h)*shift,z=n.z+Math.sin(h)*lane+Math.cos(h)*shift;
+   if(!collidesBuilding(x,z,h)&&!traffic?.collides(x,z,h)&&x>worldBounds.minX+12&&x<worldBounds.maxX-12&&z>worldBounds.minZ+12&&z<worldBounds.maxZ-12){target={px:x,pz:z,heading:h};break}
+  }
+ }
+ ({px,pz,heading}=target);speed=0;brakeHold=0;steerVisual=0;clearDriveInput();camReady=false;showToast('Avtomobil yo‘lga qaytarildi')
+}
 function resize(){let w=innerWidth,h=innerHeight;renderer.setSize(w,h);cockpit?.resize(w,h);camera.aspect=w/h;camera.updateProjectionMatrix();if(!$('mapOverlay').hidden)drawBigMap()}
 function setQuality(){let q=$('quality').value;configureShadows();renderer.setPixelRatio(software?1:q==='low'?1:q==='high'?Math.min(2,devicePixelRatio):Math.min(mobile?1.3:1.65,devicePixelRatio));resize()}
 function setNight(){night=!night;scene.background=C(night?'#182d43':'#b9d7e7');scene.fog.color.set(night?'#182d43':'#b9d7e7');if(!software){if(!night&&scene.userData.sky)scene.background=scene.userData.sky;scene.environmentIntensity=night?.12:.5}scene.fog.near=night?100:320;scene.fog.far=night?1050:2150;hemi.intensity=night?.62:1.9;hemi.color.set(night?'#a2bcef':'#d9ebff');sun.intensity=night?.18:2.15;sun.color.set(night?'#aec6ff':'#fff1d7');for(let l of lights)l.emissiveIntensity=night?1.65:.25;$('day').querySelector('span').textContent=night?'Tun':'Kunduz';showToast(night?'Tungi rejim':'Kunduzgi rejim')}
@@ -333,9 +354,10 @@ class Heap{constructor(){this.a=[]}push(v){let a=this.a;a.push(v);let i=a.length
 function findRoute(from,to){if(from.s===to.s)return [[from.x,from.z],[to.x,to.z]];let start=nodeId(from.t<.5?from.s.a:from.s.b),end=nodeId(to.t<.5?to.s.a:to.s.b);let d=new Map([[start,0]]),prev=new Map(),heap=new Heap();heap.push([0,start]);while(heap.a.length){let [val,k]=heap.pop();if(val!==d.get(k))continue;if(k===end)break;for(let [key,w] of graph.get(k)?.e||[]){let nd=val+w;if(nd<(d.get(key)??Infinity)){d.set(key,nd);prev.set(key,k);heap.push([nd,key])}}}if(!d.has(end))return null;let out=[];let k=end;while(k!==undefined){out.push(graph.get(k).p);if(k===start)break;k=prev.get(k)}out.reverse();return [[from.x,from.z],...out,[to.x,to.z]]}
 function clearRoute(){route=[];goal=null;goalName='';if(marker){scene.remove(marker);marker.geometry.dispose();marker.material.dispose();marker=null}if(routeObj){scene.remove(routeObj);routeObj.geometry.dispose();routeObj.material.dispose();routeObj=null}$('routeReset').hidden=true;$('routeInfo').textContent='Marshrut tanlanmagan.';$('destination').value='';if(!$('mapOverlay').hidden)drawBigMap()}
 function setRoute(x,z,name='Tanlangan manzil',forTaxi=false){if(taxiActive&&taxiPhase!=='idle'&&!forTaxi){showToast('Faol taksi buyurtmasi bor.');return false}let from=nearestRoad(px,pz),to=nearestRoad(x,z);if(!to||!from)return false;let r=findRoute(from,to);if(!r){$('routeInfo').textContent='Bu yo‘l tarmog‘iga marshrut topilmadi. Boshqa joy tanlang.';return false}clearRoute();route=r;goal=[to.x,to.z];goalName=name;let total=0;for(let i=1;i<route.length;i++)total+=distance(route[i-1],route[i]);$('routeInfo').textContent=name+' · '+(total/1000).toFixed(2)+' km';$('routeReset').hidden=false;let b=new Batch();for(let i=1;i<r.length;i++)b.line(r[i-1],r[i],.6,.082,C(forTaxi?'#ffd66f':'#b7ee71'));routeObj=b.mesh(new T.MeshBasicMaterial({vertexColors:true,side:T.DoubleSide,transparent:true,opacity:.7}));marker=new T.Mesh(new T.ConeGeometry(1.5,3.5,14),new T.MeshBasicMaterial({color:'#baf56b'}));marker.rotation.x=Math.PI;marker.position.set(goal[0],4,goal[1]);scene.add(marker);if(!$('mapOverlay').hidden)drawBigMap();if(forTaxi)$('routeReset').hidden=true;return true}
-function openModal(id){if(!started)return;modal=true;keys={};touch={};$(id).hidden=false;if(id==='mapOverlay')requestAnimationFrame(drawBigMap)}
-function closeModal(id){$(id).hidden=true;modal=false;keys={};touch={}}
-function setTouch(flag){$('showTouch').checked=flag;$('touchControls').classList.toggle('active',flag);$('game').classList.toggle('touch-mode',flag)}
+function clearDriveInput(){keys={};touch={};activePointers.clear();document.querySelectorAll('.pressed').forEach(x=>x.classList.remove('pressed'))}
+function openModal(id){if(!started)return;modal=true;clearDriveInput();$(id).hidden=false;if(id==='mapOverlay')requestAnimationFrame(drawBigMap)}
+function closeModal(id){$(id).hidden=true;modal=false;clearDriveInput()}
+function setTouch(flag){if(!flag)clearDriveInput();$('showTouch').checked=flag;$('touchControls').classList.toggle('active',flag);$('game').classList.toggle('touch-mode',flag)}
 function start(){if(started)return;started=true;modal=false;setCamera(camMode,false);$('loading').hidden=true;showToast('No‘o‘qatga xush kelibsiz!')}
 // Taxi career: fictional trips on the real mapped road network.
 let taxiActive=false,taxiPhase='idle',taxiJob=null,taxiWallet=0,taxiTripCount=0,taxiReady=false;
@@ -387,30 +409,50 @@ function taxiAction(){
 }
 
 function setupEvents(){
- $('start').onclick=start;$('startExterior').onclick=()=>{camMode=0;start()};$('cameraMode').onchange=()=>setCamera(+$('cameraMode').value,false);$('taxiToggle').onclick=()=>taxiSwitch();$('taxiClose').onclick=()=>taxiSwitch(false);$('taxiAction').onclick=taxiAction;$('viewBazaar').onclick=viewBazaar;document.querySelectorAll('[data-landmark]').forEach(b=>b.onclick=()=>landmarkTravel(b.dataset.landmark));$('sourceToggle').onclick=()=>{$('referencePanel').hidden=!$('referencePanel').hidden;$('sourceToggle').textContent=$('referencePanel').hidden?'Foto va video manbalari':'Manbalarni yopish'};$('camera').onclick=changeCamera;$('day').onclick=setNight;$('reset').onclick=()=>setPosition(false);$('settings').onclick=()=>openModal('settingsOverlay');$('openMap').onclick=()=>openModal('mapOverlay');$('closeMap').onclick=$('drive').onclick=()=>closeModal('mapOverlay');$('closeSettings').onclick=$('resume').onclick=()=>closeModal('settingsOverlay');$('settingsReset').onclick=()=>{if(taxiActive)taxiSwitch(false);setPosition(true);clearRoute();closeModal('settingsOverlay')};$('carColor').onchange=()=>bodyMat.color.set($('carColor').value);$('quality').onchange=setQuality;$('trafficDensity').onchange=()=>{traffic.configure($('trafficDensity').value,{x:px,z:pz,angle:heading});syncTraffic()};$('showTouch').onchange=() =>setTouch($('showTouch').checked);$('routeReset').onclick=()=>{if(taxiActive&&taxiPhase!=='idle')showToast('Taksi buyurtmasi davom etmoqda.');else clearRoute()};$('fullScreen').onclick=()=>{if(document.fullscreenElement)document.exitFullscreen?.();else if(document.documentElement.requestFullscreen)document.documentElement.requestFullscreen().catch(()=>showToast('Bu brauzer to‘liq ekranni qo‘llamaydi'));else showToast('Telefonni yon tomonga aylantiring')};
+ $('start').onclick=start;$('startExterior').onclick=()=>{camMode=0;start()};$('cameraMode').onchange=()=>setCamera(+$('cameraMode').value,false);$('taxiToggle').onclick=()=>taxiSwitch();$('taxiClose').onclick=()=>taxiSwitch(false);$('taxiCompact').onclick=()=>{const collapsed=$('taxiHud').classList.toggle('compact');$('taxiCompact').setAttribute('aria-expanded',String(!collapsed));$('taxiCompact').textContent=collapsed?'+':'−';};$('taxiAction').onclick=taxiAction;$('viewBazaar').onclick=viewBazaar;document.querySelectorAll('[data-landmark]').forEach(b=>b.onclick=()=>landmarkTravel(b.dataset.landmark));$('sourceToggle').onclick=()=>{$('referencePanel').hidden=!$('referencePanel').hidden;$('sourceToggle').textContent=$('referencePanel').hidden?'Foto va video manbalari':'Manbalarni yopish'};$('camera').onclick=changeCamera;$('day').onclick=setNight;$('reset').onclick=()=>setPosition(false);$('settings').onclick=()=>openModal('settingsOverlay');$('openMap').onclick=()=>openModal('mapOverlay');$('closeMap').onclick=$('drive').onclick=()=>closeModal('mapOverlay');$('closeSettings').onclick=$('resume').onclick=()=>closeModal('settingsOverlay');$('settingsReset').onclick=()=>{if(taxiActive)taxiSwitch(false);setPosition(true);clearRoute();closeModal('settingsOverlay')};$('carColor').onchange=()=>bodyMat.color.set($('carColor').value);$('quality').onchange=setQuality;$('trafficDensity').onchange=()=>{traffic.configure($('trafficDensity').value,{x:px,z:pz,angle:heading});syncTraffic()};$('showTouch').onchange=() =>setTouch($('showTouch').checked);$('routeReset').onclick=()=>{if(taxiActive&&taxiPhase!=='idle')showToast('Taksi buyurtmasi davom etmoqda.');else clearRoute()};$('fullScreen').onclick=()=>{if(document.fullscreenElement)document.exitFullscreen?.();else if(document.documentElement.requestFullscreen)document.documentElement.requestFullscreen().catch(()=>showToast('Bu brauzer to‘liq ekranni qo‘llamaydi'));else showToast('Telefonni yon tomonga aylantiring')};
  for(let [i,p] of data.pois.entries()){let o=document.createElement('option');o.value=i;o.textContent=p.n;$('destination').append(o)}$('destination').onchange=()=>{const idx=$('destination').value;if(idx===''){if(!taxiActive||taxiPhase==='idle')clearRoute();return}const p=data.pois[+idx];setRoute(p.x,p.z,p.n);$('destination').value=idx};
  $('bigMap').addEventListener('pointerdown',e=>{if(!bigTransform)return;let c=$('bigMap'),b=c.getBoundingClientRect(),x=(e.clientX-b.left)*c.width/b.width,z=(e.clientY-b.top)*c.height/b.height;let worldX=(x-c.width/2)/bigTransform.scale+bigTransform.cx,worldZ=(z-c.height/2)/bigTransform.scale+bigTransform.cz;setRoute(worldX,worldZ)});
  const controls=['w','a','s','d','arrowup','arrowdown','arrowleft','arrowright',' '];window.addEventListener('keydown',e=>{let k=e.key.toLowerCase();if(controls.includes(k)){if(['INPUT','SELECT'].includes(document.activeElement.tagName))return;e.preventDefault();if(!started&& !$('start').hidden)start();keys[k]=true}if(e.repeat)return;if(k==='t'&&started&&!modal)taxiSwitch();if(k==='c'&&started&&!modal)changeCamera();if(k==='v'&&started&&!modal)setCamera(1);if(k==='r'&&started&&!modal)setPosition(false);if(k==='n'&&started&&!modal)setNight();if(k==='m'&&started){if($('mapOverlay').hidden&&$('settingsOverlay').hidden)openModal('mapOverlay');else if(!$('mapOverlay').hidden)closeModal('mapOverlay')}if(k==='escape'&&started){if(!$('mapOverlay').hidden)closeModal('mapOverlay');else if(!$('settingsOverlay').hidden)closeModal('settingsOverlay');else openModal('settingsOverlay')}});
- window.addEventListener('keyup',e=>keys[e.key.toLowerCase()]=false);window.addEventListener('blur',()=>{keys={};touch={};document.querySelectorAll('.pressed').forEach(x=>x.classList.remove('pressed'))});document.querySelectorAll('[data-drive]').forEach(el=>{let k=el.dataset.drive;el.addEventListener('pointerdown',e=>{e.preventDefault();if(modal)return;el.setPointerCapture(e.pointerId);touch[k]=true;el.classList.add('pressed')});for(let event of ['pointerup','pointercancel','lostpointercapture'])el.addEventListener(event,()=>{touch[k]=false;el.classList.remove('pressed')})});setTouch(mobile);addEventListener('resize',resize);
+ window.addEventListener('keyup',e=>keys[e.key.toLowerCase()]=false);
+ window.addEventListener('blur',clearDriveInput);window.addEventListener('pagehide',clearDriveInput);
+ document.addEventListener('visibilitychange',()=>{if(document.hidden){clearDriveInput();last=0}});
+ const refresh=()=>{touch={};for(const key of activePointers.values())touch[key]=true;document.querySelectorAll('[data-drive]').forEach(el=>el.classList.toggle('pressed',!!touch[el.dataset.drive]))};
+ document.querySelectorAll('[data-drive]').forEach(el=>{
+  el.addEventListener('contextmenu',e=>e.preventDefault());
+  el.addEventListener('dragstart',e=>e.preventDefault());
+  el.addEventListener('selectstart',e=>e.preventDefault());
+  el.addEventListener('pointerdown',e=>{e.preventDefault();if(modal||!started||e.button!==0)return;activePointers.set(e.pointerId,el.dataset.drive);try{el.setPointerCapture(e.pointerId)}catch{}refresh()});
+  el.addEventListener('lostpointercapture',e=>{activePointers.delete(e.pointerId);refresh()});
+ });
+ for(const ev of ['pointerup','pointercancel'])window.addEventListener(ev,e=>{activePointers.delete(e.pointerId);refresh()});
+ // Safari may still trigger a long-press selection on SVG/text descendants.
+ $('touchControls').addEventListener('touchstart',e=>e.preventDefault(),{passive:false});
+ $('touchControls').addEventListener('contextmenu',e=>e.preventDefault());
+ setTouch(mobile);addEventListener('resize',resize);
 }
 function update(dt){
  if(started&&!modal){let gas=!!(keys.w||keys.arrowup||touch.gas),brake=!!(keys.s||keys.arrowdown||touch.brake),left=!!(keys.a||keys.arrowleft||touch.left),right=!!(keys.d||keys.arrowright||touch.right),hard=!!keys[' '];
- currentRoad=nearestRoad(px,pz);let off=!currentRoad||currentRoad.d>currentRoad.s.w/2+.7,max=off?13:44;
- if(gas){speed+= (speed<0?11:6.3)*dt}
- else if(brake){speed-=(speed>0?13:3.8)*dt}
- else speed*=Math.exp(-dt*(off?1.1:.43));
- if(hard)speed*=Math.exp(-dt*6);speed=clamp(speed,-7,max);if(Math.abs(speed)<.035)speed=0;
- let turn=(right?1:0)-(left?1:0);steerVisual+=(turn-steerVisual)*(1-Math.exp(-dt*9));gasVisual=gas;if(turn&&Math.abs(speed)>.14){let rate=(.85+Math.min(Math.abs(speed),7)*.12)/(1+Math.max(Math.abs(speed)-8,0)*.033);heading-=turn*rate*dt*Math.sign(speed)}
- if(traffic)traffic.update(dt,{x:px,z:pz,angle:heading,speed});
- let dx=Math.sin(heading)*speed*dt,dz=Math.cos(heading)*speed*dt;let nx=px+dx,nz=pz+dz,margin=12;
- let hit=Math.abs(speed)>.05?traffic?.collides(nx,nz):null,oldHit=traffic?.collides(px,pz);if(hit&&hit!==oldHit){speed=0;if(performance.now()-lastTrafficToast>2500){showToast(hit==='person'?'Piyodaga yo‘l bering':'Xavfsiz masofa saqlang');lastTrafficToast=performance.now()}}
- if((!hit||hit===oldHit)&&nx>worldBounds.minX+margin&&nx<worldBounds.maxX-margin&&nz>worldBounds.minZ+margin&&nz<worldBounds.maxZ-margin&&!blocked(nx,nz)&&!blocked(nx+Math.sin(heading)*1.35,nz+Math.cos(heading)*1.35)){px=nx;pz=nz;stats.dist+=Math.hypot(dx,dz)}else if(Math.abs(speed)>0.5){speed*=-.12}
+ currentRoad=nearestRoad(px,pz);const off=!currentRoad||currentRoad.d>currentRoad.s.w/2+.7;
+ const next=stepDrive({x:px,z:pz,heading,speed,steer:steerVisual,brakeHold},{gas,brake,hard,turn:(right?1:0)-(left?1:0)},dt,off);
+ steerVisual=next.steer;gasVisual=gas&&!brake;brakeHold=next.brakeHold;
+ traffic?.update(dt,{x:px,z:pz,angle:heading,speed});
+ const margin=12,inside=next.x>worldBounds.minX+margin&&next.x<worldBounds.maxX-margin&&next.z>worldBounds.minZ+margin&&next.z<worldBounds.maxZ-margin;
+ const moving=Math.abs(next.speed)>.025;
+ const hit=moving?traffic?.collides(next.x,next.z,next.heading):null;
+ const obstacle=moving&&collidesBuilding(next.x,next.z,next.heading);
+ if(inside&&!obstacle&&!hit){
+  stats.dist+=Math.hypot(next.x-px,next.z-pz);px=next.x;pz=next.z;heading=next.heading;speed=next.speed;
+ }else{
+  // Do not advance into an obstacle, even if it has the same type as a previous hit.
+  speed=0;brakeHold=0;
+  if(performance.now()-lastTrafficToast>2500){showToast(hit==='person'?'Piyodaga yo‘l bering':hit==='car'?'Xavfsiz masofa saqlang':obstacle?'Bino — ehtiyot bo‘ling':'Xarita chegarasi');lastTrafficToast=performance.now()}
+ }
  if(goal&&(!taxiActive||taxiPhase==='idle')&&Math.hypot(goal[0]-px,goal[1]-pz)<9){showToast('Manzilga yetib keldingiz!');clearRoute()}
  }
  if(!started||modal){steerVisual*=Math.exp(-dt*8);gasVisual=false}
  car.position.set(px,0,pz);car.rotation.y=heading;
  for(let m of car.children)if(m.userData.wheel){m.rotation.y=m.userData.front?-steerVisual*.48:0;m.userData.spin.rotation.x+=speed*dt/.365}
- if(playerBrakeMat)playerBrakeMat.emissiveIntensity=(keys.s||touch.brake||keys[' '])?2.5:night?1.6:.38;
+ if(playerBrakeMat)playerBrakeMat.emissiveIntensity=(keys.s||keys.arrowdown||touch.brake||keys[' '])?2.5:night?1.6:.38;
  for(let h of playerHeadlamps){let q=localPoint(px,pz,heading,h.x,2.1),b=localPoint(px,pz,heading,h.x,30);h.light.position.set(q[0],.79,q[1]);h.light.target.position.set(b[0],.35,b[1]);h.light.intensity=night?59:0}
  let dir=new T.Vector3(Math.sin(heading),0,Math.cos(heading)),offset=camMode===0?new T.Vector3(-dir.x*9.5,4.5,-dir.z*9.5):camMode===1?new T.Vector3(-dir.x*.17+dir.z*.37,1.63,-dir.z*.17-dir.x*.37):camMode===2?new T.Vector3(dir.x*1.2,1.35,dir.z*1.2):new T.Vector3(-dir.x*10,25,-dir.z*10),target=new T.Vector3(px+offset.x,offset.y,pz+offset.z);
  if(!camReady){camera.position.copy(target);camReady=true}else camera.position.lerp(target,1-Math.exp(-dt*(camMode===1?18:7)));
@@ -418,7 +460,7 @@ function update(dt){
  if(marker)marker.position.y=4.6+Math.sin(performance.now()*.002)*.6;
  uiTick+=dt;if(uiTick>.18){uiTick=0;$('speed').textContent=Math.round(Math.abs(speed)*3.6);$('gear').textContent=speed<-.2?'R':speed>.2?'D':'P';$('speedFill').style.width=clamp(Math.abs(speed)*3.6/180*100,0,100)+'%';$('street').textContent=currentRoad?.s.n||'No‘o‘qat shahri';$('substreet').textContent=goal?'Manzil: '+goalName:currentRoad&&currentRoad.d>currentRoad.s.w/2+2?'Yo‘ldan tashqarida':'Erkin haydash';let lat=data.origin[0]-pz/111320,lon=data.origin[1]+px/(111320*Math.cos(data.origin[0]*Math.PI/180));$('coords').textContent=lat.toFixed(4)+'° N · '+lon.toFixed(4)+'° E';drawMini();updateTaxiHud();updateSignalHud()}
 }
-function frame(t){requestAnimationFrame(frame);let dt=last?Math.min((t-last)/1000,.5):.016;last=t;let steps=Math.max(1,Math.ceil(dt/.045));for(let i=0;i<steps;i++)update(dt/steps);let drawState=[px.toFixed(2),pz.toFixed(2),heading.toFixed(3),camMode,night,taxiActive,taxiPhase,bodyMat.color.getHexString(),route.length].join('|');if(!software||((drawState!==prevDrawState||started&&!modal||t-prevDrawTime>350)&&t-prevDrawTime>51)){syncTraffic();followShadows();renderer.render(scene,camera);prevDrawTime=t;prevDrawState=drawState;if(started&&camMode===1)cockpit?.draw({px,pz,heading,speed,steer:steerVisual,gas:gasVisual,night,roads:gridAround(roadGrid,px,pz,2),buildings:gridAround(buildingGrid,px,pz,2),traffic:traffic?.vehicles,visuals,mini:$('miniMap'),taxi:taxiActive})}}
+function frame(t){requestAnimationFrame(frame);let dt=last?Math.min((t-last)/1000,.25):.016;last=t;let steps=Math.max(1,Math.ceil(dt/.018));for(let i=0;i<steps;i++)update(dt/steps);let drawState=[px.toFixed(2),pz.toFixed(2),heading.toFixed(3),camMode,night,taxiActive,taxiPhase,bodyMat.color.getHexString(),route.length].join('|');if(!software||((drawState!==prevDrawState||started&&!modal||t-prevDrawTime>350)&&t-prevDrawTime>51)){syncTraffic();followShadows();renderer.render(scene,camera);prevDrawTime=t;prevDrawState=drawState;if(started&&camMode===1)cockpit?.draw({px,pz,heading,speed,steer:steerVisual,gas:gasVisual,night,roads:gridAround(roadGrid,px,pz,2),buildings:gridAround(buildingGrid,px,pz,2),traffic:traffic?.vehicles,visuals,mini:$('miniMap'),taxi:taxiActive})}}
 function makeSoftwareRenderer(){
  const canvas=document.createElement('canvas'),ctx=canvas.getContext('2d',{alpha:false});const archPhoto=new Image();archPhoto.src='assets/bazaar-2011.jpg';let W=0,H=0,ratio=1,mat,f,cmds=[];
  const css=(hex)=>{let c=new T.Color(hex);if(night)c.multiplyScalar(.23);return c.getStyle()};
@@ -491,7 +533,7 @@ function makeSoftwareRenderer(){
  if(bazaarEntrance&&Math.hypot(bazaarEntrance.x-px,bazaarEntrance.z-pz)<100){let b=bazaarEntrance;strip(localPoint(b.x,b.z,b.angle,0,-13),localPoint(b.x,b.z,b.angle,0,8),7,.02,tint('#acaa9f',1))}let segs=gridAround(roadGrid,px,pz,6);let ed=tint('#b2aea2',1),main=tint('#565b5c',1),small=tint('#757976',1),lane=tint('#dddcc6',1.05);
  for(let s of segs)if(closestOn(px,pz,s).d<650)strip(s.a,s.b,s.w+(mainTypes.has(s.t)?2.4:1.4),.025,ed);
  for(let s of segs)if(closestOn(px,pz,s).d<650)strip(s.a,s.b,s.w,.04,mainTypes.has(s.t)?main:small,closestOn(px,pz,s).d<45?'asphalt':null);
- for(let s of segs)if(mainTypes.has(s.t)&&closestOn(px,pz,s).d<170&&s.l>3&&!s.oneway){let dx=(s.b[0]-s.a[0])/s.l,dz=(s.b[1]-s.a[1])/s.l;for(let side of [-1,1]){let o=(s.w/2-.35)*side,ta=markingTrim(s.a),tb=markingTrim(s.b);if(s.l>ta+tb+1)strip([s.a[0]-dz*o+dx*ta,s.a[1]+dx*o+dz*ta],[s.b[0]-dz*o-dx*tb,s.b[1]+dx*o-dz*tb],.12,.054,tint('#d1cbb9',.95));let k=(s.w*.24)*side;if(s.l>9)strip([s.a[0]-dz*k,s.a[1]+dx*k],[s.b[0]-dz*k,s.b[1]+dx*k],.85,.049,tint('#4e5353',1),'asphalt')}}
+ for(let s of segs)if(mainTypes.has(s.t)&&closestOn(px,pz,s).d<170&&s.l>3&&s.w>=7.5&&!s.oneway){let dx=(s.b[0]-s.a[0])/s.l,dz=(s.b[1]-s.a[1])/s.l;for(let side of [-1,1]){let o=(s.w/2-.35)*side,ta=markingTrim(s.a),tb=markingTrim(s.b);if(s.l>ta+tb+1)strip([s.a[0]-dz*o+dx*ta,s.a[1]+dx*o+dz*ta],[s.b[0]-dz*o-dx*tb,s.b[1]+dx*o-dz*tb],.12,.054,tint('#d1cbb9',.95));}}
  for(let s of segs)if(mainTypes.has(s.t)&&closestOn(px,pz,s).d<290&&s.l>7&&!s.oneway){for(let k=Math.max(4,markingTrim(s.a));k<s.l-Math.max(1,markingTrim(s.b));k+=12){if(k>600&&s.l>900)break;let aa=[mix(s.a[0],s.b[0],k/s.l),mix(s.a[1],s.b[1],k/s.l)],bb=[mix(s.a[0],s.b[0],Math.min(k+4,s.l-Math.max(1,markingTrim(s.b)))/s.l),mix(s.a[1],s.b[1],Math.min(k+4,s.l-Math.max(1,markingTrim(s.b)))/s.l)];strip(aa,bb,.15,.056,lane)}}
  if(roundaboutCenter){let {x,z,r}=roundaboutCenter,p=Array.from({length:32},(_,i)=>[x+Math.cos(i*TAU/32)*(r+.35),.07,z+Math.sin(i*TAU/32)*(r+.35)]);face(p,tint('#b8b3a4',1),true);face(p.map(q=>[x+(q[0]-x)*.94,.08,z+(q[2]-z)*.94]),tint('#8c9a70',1),true)}
  for(let m of roadPaint)if(distance(m.a,[px,pz])<300)strip(m.a,m.b,m.w,.083,tint('#e5e3d3',1));
