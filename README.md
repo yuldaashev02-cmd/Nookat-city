@@ -50,3 +50,9 @@ Keep the main branch playable. Make features on separate branches and open pull 
 - Central market parcel is from OSM. The 2011 archival photograph of the market gate is by Betta27, public domain: https://commons.wikimedia.org/wiki/File:Nookat_the_bazar.JPG. Modern facade and market details are approximate, not a current architectural survey.
 - Original generated cockpit, wheel, tree and texture atlas are not exact reproductions of a production vehicle or a proprietary game.
 - Three.js r160: MIT license; see dist/THREE-LICENSE.txt.
+
+## v0.6 — photographic-style graphics
+- Original AI-generated visual atlases for vehicles, pedestrians, building facades, and mountain skyline. These are illustrative, not verified current photographs or surveyed models of specific locations.
+- View-dependent sprites in Canvas; WebGL maintains near-field 3D actors and uses photo-style distant actors. Existing cockpit, taxi, actual OSM geometry, and pedestrian/traffic logic remain intact.
+- WebP assets replace PNG loading at runtime without removing the original sources. Static decorative geometry is batched, and lane markings stop short of multi-road junctions.
+- Physics and traffic logic (including collision and yielding issues from the v0.5 review) are separate work. Pedestrian sprites have limited poses and the mountain panorama is not geographically surveyed.
