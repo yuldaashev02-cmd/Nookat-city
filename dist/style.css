@@ -38,3 +38,19 @@
 @media (min-width:900px) and (min-aspect-ratio: 6/5){
  .cockpit-mode .taxi-hud{top:158px;left:24px;right:auto}
 }
+
+/* iOS: driving controls are multi-touch game inputs, never selectable documents. */
+#touchControls,#touchControls *{-webkit-user-select:none!important;user-select:none!important;-webkit-touch-callout:none!important;-webkit-tap-highlight-color:transparent;touch-action:none}
+#touchControls .control>*{pointer-events:none}
+.taxi-header-actions{display:flex;align-items:center;gap:3px}
+#taxiCompact{border:0;background:none;font-size:24px;line-height:1;padding:0 5px;color:#ffda80;min-width:28px;min-height:28px}
+.taxi-hud.compact .taxi-balance,.taxi-hud.compact .taxi-job h3,.taxi-hud.compact .taxi-stops,.taxi-hud.compact .taxi-fare,.taxi-hud.compact .taxi-virtual{display:none}
+.taxi-hud.compact .taxi-job p{margin:6px 0;font-size:11px}
+@media(max-width:650px){.taxi-hud.compact{width:min(176px,47vw)}.location{max-width:48vw}.location #street,.location #substreet{max-width:38vw}}
+/* Cockpit HUD must stay above the on-screen pedals when touch is enabled. */
+@media(min-width:900px) and (min-aspect-ratio:6/5){
+ .cockpit-mode.touch-mode .vehicle-hud{bottom:128px}
+}
+@media(max-height:510px) and (orientation:landscape){
+ .cockpit-mode.touch-mode .vehicle-hud{bottom:90px}
+}
