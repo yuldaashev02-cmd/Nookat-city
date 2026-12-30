@@ -56,12 +56,61 @@ export function paintFacade(ctx,im,p,night,depths=null){
  ctx.restore();return true
 }
 // Maps a small polygon to its fixed vehicle-local UVs, not to a billboard.
+const panelPixels=new WeakMap();
+export function carPanelColor(im,uv,night=false){
+ if(!im||!uv?.length)return null;
+ let cached=panelPixels.get(im);if(!cached){const pixels=im.getContext('2d',{willReadFrequently:true}).getImageData(0,0,im.width,im.height).data;cached={pixels,w:im.width,h:im.height};panelPixels.set(im,cached)}
+ const {pixels,w,h}=cached;
+ const u=uv.reduce((sum,p)=>sum+p[0],0)/uv.length,v=uv.reduce((sum,p)=>sum+p[1],0)/uv.length;
+ let x=clamp(Math.round(u*(w-1)),0,w-1),y=clamp(Math.round((1-v)*(h-1)),0,h-1),r=0,g=0,b=0,n=0;
+ for(let a=-1;a<=1;a++)for(let c=-1;c<=1;c++){const k=(clamp(y+a,0,h-1)*w+clamp(x+c,0,w-1))*4;r+=pixels[k];g+=pixels[k+1];b+=pixels[k+2];n++}
+ const mul=(night?.38:1)/n;return 'rgb('+[r,g,b].map(k=>Math.round(k*mul)).join(',')+')';
+}
 export function paintCarFace(ctx,im,p,uv,night){
  if(!im||p.length!==uv.length||p.length<3)return false;
  const coords=uv.map(([u,v])=>[u*im.width,(1-v)*im.height]);
+ const span=Math.max(...p.map(q=>q[0]))-Math.min(...p.map(q=>q[0]))+Math.max(...p.map(q=>q[1]))-Math.min(...p.map(q=>q[1]));
+ const seam=clamp(span*.055,.36,.81);
  ctx.save();if(night)ctx.filter='brightness(.38) saturate(.75)';
- for(let i=1;i<p.length-1;i++)triangle(ctx,im,[coords[0],coords[i],coords[i+1]],[p[0],p[i],p[i+1]],.48);
+ for(let i=1;i<p.length-1;i++)triangle(ctx,im,[coords[0],coords[i],coords[i+1]],[p[0],p[i],p[i+1]],seam);
  ctx.restore();return true;
+}
+// Calibrated crops of the original six-view reference atlases. Each panel
+// uses its own UVs; the glass is not a distorted continuation of the grille.
+const PANEL_CROPS={
+ matiz:{windshield:[.040,.285,.26,.74,.145,.855],rearGlass:[.063,.332,.25,.75,.18,.82],roof:[.23,.05,.77,.32]},
+ nexia:{windshield:[.045,.285,.26,.74,.15,.85],rearGlass:[.078,.29,.25,.75,.17,.83],roof:[.23,.05,.77,.30]},
+ lexus:{windshield:[.052,.280,.29,.71,.17,.83],rearGlass:[.10,.29,.28,.72,.15,.85],roof:[.23,.032,.77,.32]},
+ palisade:{windshield:[.055,.290,.26,.74,.16,.84],rearGlass:[.090,.285,.24,.76,.19,.81],roof:[.24,.04,.76,.37]}
+};
+function paintedPanel(id,color,kind){
+ const c=canvas(256,256),ctx=c.getContext('2d'),w=c.width,h=c.height;
+ const rgb=/^#[0-9a-f]{6}$/i.test(color)?[1,3,5].map(i=>parseInt(color.slice(i,i+2),16)):[160,169,176];
+ const tone=(f,b=0)=>'rgb('+rgb.map(n=>Math.round(clamp(n*f+b,0,255))).join(',')+')';
+ const g=ctx.createLinearGradient(0,0,w,0);
+ g.addColorStop(0,tone(.63,12));g.addColorStop(.16,tone(.89,10));g.addColorStop(.37,tone(.97,17));g.addColorStop(.58,tone(.91,22));g.addColorStop(.83,tone(.91,9));g.addColorStop(1,tone(.69,11));
+ ctx.fillStyle=g;ctx.fillRect(0,0,w,h);
+ const sky=ctx.createLinearGradient(0,0,0,h);sky.addColorStop(0,'rgba(180,214,240,.15)');sky.addColorStop(.4,'rgba(230,238,246,.055)');sky.addColorStop(1,'rgba(26,45,59,.12)');ctx.fillStyle=sky;ctx.fillRect(0,0,w,h);
+ // Very fine metal-panel breaks follow the actual hood/trunk contours.
+ ctx.strokeStyle='rgba(26,36,44,.19)';ctx.lineWidth=1.4;
+ for(let side of [-1,1]){ctx.beginPath();ctx.moveTo(w*(.5+side*.39),4);ctx.bezierCurveTo(w*(.5+side*.37),h*.24,w*(.5+side*.30),h*.72,w*(.5+side*.35),h-4);ctx.stroke()}
+ return c;
+}
+function glassPanel(source,id,kind,color){
+ const c=canvas(240,144),ctx=c.getContext('2d');
+ ctx.fillStyle=color;ctx.fillRect(0,0,c.width,c.height);
+ const [top,bottom,tl,tr,bl,br]=PANEL_CROPS[id][kind];
+ // Rectify the trapezoid of the photograph into a proper windscreen texture.
+ // Original clouds, interior shadow and reflections are kept, not baked as
+ // white highlights across the whole bonnet.
+ for(let y=0;y<c.height;y++){
+  const t=y/(c.height-1),l=tl+(bl-tl)*t,r=tr+(br-tr)*t;
+  ctx.drawImage(source,l*source.width,(top+(bottom-top)*t)*source.height,(r-l)*source.width,Math.max(1,source.height*(bottom-top)/c.height),0,y,c.width,1.04);
+ }
+ const frame=ctx.createLinearGradient(0,0,c.width,0);
+ frame.addColorStop(0,'rgba(11,19,24,.65)');frame.addColorStop(.055,'rgba(11,19,24,.12)');frame.addColorStop(.12,'rgba(11,19,24,0)');frame.addColorStop(.88,'rgba(11,19,24,0)');frame.addColorStop(.945,'rgba(11,19,24,.12)');frame.addColorStop(1,'rgba(11,19,24,.65)');
+ ctx.fillStyle=frame;ctx.fillRect(0,0,c.width,c.height);
+ ctx.strokeStyle='rgba(17,23,29,.88)';ctx.lineWidth=2;ctx.strokeRect(1,1,c.width-2,c.height-2);return c;
 }
 export class PhotoVisuals{
  constructor(){this.cars=[];this.modelCars={};this.people=[];this.walkers=[];this.flora=[];this.market=[];this.facades=[];this.sky=null;this.cache=new Map();this.maps=new Map();this.carSurfaces=new Map()}
@@ -96,6 +145,22 @@ export class PhotoVisuals{
  surface(model,color,kind){
   const id=model||'palisade',key='surface|'+id+'|'+color+'|'+kind;
   if(this.carSurfaces.has(key))return this.carSurfaces.get(key);
+  if(['hood','deck','roof','windshield','rearGlass'].includes(kind)){
+   let im;
+   if(kind==='windshield'||kind==='rearGlass'){
+    const src=this.surface(id,color,kind==='windshield'?'front':'rear')?.im;
+    im=src?glassPanel(src,id,kind,color):paintedPanel(id,'#304958',kind);
+   }else if(kind==='roof'){
+    const src=this.car({model:id,x:0,z:0,angle:0,color},{x:0,z:-100},true)?.im;
+    im=paintedPanel(id,color,kind);
+    if(src){const [x0,y0,x1,y1]=PANEL_CROPS[id].roof,ctx=im.getContext('2d');
+     ctx.drawImage(src,src.width*x0,src.height*y0,src.width*(x1-x0),src.height*(y1-y0),0,0,im.width,im.height);
+     // Roof-edge falloff gives the crown a smooth, metallic appearance.
+     const g=ctx.createLinearGradient(0,0,im.width,0);g.addColorStop(0,'rgba(25,44,57,.19)');g.addColorStop(.24,'rgba(25,44,57,0)');g.addColorStop(.76,'rgba(25,44,57,0)');g.addColorStop(1,'rgba(25,44,57,.19)');ctx.fillStyle=g;ctx.fillRect(0,0,im.width,im.height);
+    }
+   }else im=paintedPanel(id,color,kind);
+   const surface={im,key,flip:false};this.carSurfaces.set(key,surface);return surface;
+  }
   const pos=kind==='front'?{x:0,z:100}:kind==='rear'?{x:0,z:-100}:{x:100,z:0};
   const named=this.car({model:id,x:0,z:0,angle:0,color},pos);
   if(!named)return null;
