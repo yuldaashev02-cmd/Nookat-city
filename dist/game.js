@@ -2,7 +2,7 @@ import {carHull} from './car-mesh.js';
 import * as T from './three.module.js';
 import {CityTraffic,signalState} from './traffic.js';
 import {Cockpit,loadImage} from './cockpit.js';
-import {PhotoVisuals,wallTiles,paintFacade,paintCarFace} from './realism.js';
+import {PhotoVisuals,wallTiles,paintFacade,paintCarFace,carPanelColor} from './realism.js';
 import {body,polygonHits,stepDrive} from './physics.js';
 import {roadSurface,sideStrips,facadeStyle} from './streets.js';
 import {blinkOn,windSway} from './motion.js';
@@ -323,20 +323,21 @@ function vehicleRings(kind,model){let [w,l,h]=model?getVehicle(model).dims:carDi
 const vehicleGeometry=new Map();
 function hullGeometry(model,kind){
  const key=model+'|'+kind;if(vehicleGeometry.has(key))return vehicleGeometry.get(key);
- const positions=[],uv=[];
+ const positions=[],uv=[],normals=[];
  for(const f of carHull(model).faces)if(f.kind===kind){
   for(let i=1;i<f.vertices.length-1;i++)for(const k of [0,i,i+1]){
-   positions.push(...f.vertices[k]);uv.push(...(f.uv?.[k]||[0,0]));
+   positions.push(...f.vertices[k]);uv.push(...(f.uv?.[k]||[0,0]));normals.push(...(f.normals?.[k]||f.normal));
   }
  }
- const g=new T.BufferGeometry();g.setAttribute('position',new T.Float32BufferAttribute(positions,3));g.setAttribute('uv',new T.Float32BufferAttribute(uv,2));g.computeVertexNormals();vehicleGeometry.set(key,g);return g;
+ const g=new T.BufferGeometry();g.setAttribute('position',new T.Float32BufferAttribute(positions,3));g.setAttribute('uv',new T.Float32BufferAttribute(uv,2));g.setAttribute('normal',new T.Float32BufferAttribute(normals,3));vehicleGeometry.set(key,g);return g;
 }
 function attachHull(shell,v,paint){
  const model=v.model;const skins={};
- for(const kind of ['side','front','rear','paint','under']){
-  let photo=['side','front','rear'].includes(kind)?visuals.surface(model,v.color,kind):null;
-  let mat=kind==='paint'?paint:kind==='under'?cityMat('#25292b'):new T.MeshStandardMaterial({color:'#ffffff',map:photo?visuals.texture(T,photo):null,roughness:.47,metalness:.08,side:T.DoubleSide});
-  if(!['paint','under'].includes(kind))skins[kind]=mat;
+ for(const kind of ['side','front','rear','roof','hood','deck','windshield','rearGlass','under']){
+  let photo=kind==='under'?null:visuals.surface(model,v.color,kind);
+  const gl=kind==='windshield'||kind==='rearGlass';
+  let mat=kind==='under'?cityMat('#25292b'):new T.MeshPhysicalMaterial({color:'#ffffff',map:photo?visuals.texture(T,photo):null,roughness:gl?.25:.36,metalness:gl?.1:.24,clearcoat:.7,clearcoatRoughness:.22,side:T.DoubleSide});
+  if(kind!=='under')skins[kind]=mat;
   let m=new T.Mesh(hullGeometry(model,kind),mat);m.castShadow=m.receiveShadow=true;shell.add(m);
  }
  shell.userData.skins=skins;
@@ -346,6 +347,9 @@ function updateCarColor(){
  const color='#'+bodyMat.color.getHexString();
  for(const [kind,mat] of Object.entries(car.userData.shell.userData.skins||{})){let photo=visuals.surface(selectedVehicle,color,kind);if(photo){mat.map=visuals.texture(T,photo);mat.needsUpdate=true}}
 }
+// Rounded rubber shoulder and tread; a short sidewall taper stops the
+// tyres looking like narrow black cylinders.
+const roundedTyre=new T.LatheGeometry([new T.Vector2(.68,-.31),new T.Vector2(.87,-.32),new T.Vector2(.96,-.25),new T.Vector2(1,-.13),new T.Vector2(1,.13),new T.Vector2(.96,.25),new T.Vector2(.87,.32),new T.Vector2(.68,.31),new T.Vector2(.68,-.31)],28);
 function makeNpcCar(v,player=false){let g=new T.Group(),[w,l,h]=dimensions(v),profile=v.model?getVehicle(v.model):null,wr=profile?.radius||.355,wb=profile?.wheelbase||l*.60,paint=player?new T.MeshPhysicalMaterial({color:v.color,metalness:.50,roughness:.22,clearcoat:1,clearcoatRoughness:.15}):cityMat(v.color,.42,.28),glass=cityMat('#304c60',.55,.17),black=cityMat('#20282d'),rim=cityMat('#b8c2c6',.8,.28),red=new T.MeshStandardMaterial({color:'#a5252c',emissive:'#ae1424',emissiveIntensity:.25}),white=cityMat('#e9f0e9',.2,.24),rings=vehicleRings(v.kind,v.model);
  const shell=new T.Group();g.add(shell);g.userData.shell=shell;g.userData.paint=paint;if(v.model){attachHull(shell,v,paint)}else{roundedShell(shell,rings[0],paint);roundedShell(shell,rings[1],glass);roundedShell(shell,rings[2],paint);}g.userData.wheels=[];g.userData.indicators=[];
  for(let s of [-1,1]){let x=s*w*.31;
@@ -353,8 +357,8 @@ function makeNpcCar(v,player=false){let g=new T.Group(),[w,l,h]=dimensions(v),pr
  let amber=new T.MeshStandardMaterial({color:'#a86c2b',emissive:'#ff9a15',emissiveIntensity:.01,transparent:true,opacity:0});let brake=new T.MeshStandardMaterial({color:'#dd2532',emissive:'#ff3540',emissiveIntensity:1.1,transparent:true,opacity:0});
  piece(shell,s*w*.37,h*.43,l*.501,.17,.065,.025,amber);piece(shell,s*w*.37,h*.53,-l*.501,.17,.065,.025,amber);piece(shell,s*w*.34,h*.55,-l*.499,w*.14,.078,.025,brake);
  g.userData.indicators.push({side:s,mat:amber});(g.userData.brakes||=[]).push(brake);
- piece(shell,s*w*.51,h*.65,l*.13,.12,.10,.19,paint);
- for(let j of [-1,1]){let pivot=new T.Group(),spin=new T.Group();pivot.position.set(s*w*.485,wr,j*wb/2);g.add(pivot);pivot.add(spin);let wheel=piece(spin,0,0,0,wr,wr*.67,wr,black,unitWheel);wheel.rotation.z=Math.PI/2;let hub=piece(spin,s*wr*.35,0,0,wr*.66,.025,wr*.66,rim,unitWheel);hub.rotation.z=Math.PI/2;for(let i=0;i<5;i++){let a=i*TAU/5,m=piece(spin,s*wr*.40,Math.cos(a)*wr*.33,Math.sin(a)*wr*.33,.018,wr*.4,.032,black);m.rotation.x=a}g.userData.wheels.push({pivot,spin,front:j>0})}}
+ piece(shell,s*w*.49,h*.66,l*.13,.11,.10,.20,paint,unitSphere);piece(shell,s*w*.535,h*.66,l*.125,.035,.076,.145,glass,unitSphere);
+ for(let j of [-1,1]){let pivot=new T.Group(),spin=new T.Group();pivot.position.set(s*w*.44,wr,j*wb/2);g.add(pivot);pivot.add(spin);let wheel=piece(spin,0,0,0,wr,wr,wr,black,roundedTyre);wheel.rotation.z=Math.PI/2;let hub=piece(spin,s*wr*.35,0,0,wr*.66,.025,wr*.66,rim,unitWheel);hub.rotation.z=Math.PI/2;for(let i=0;i<5;i++){let a=i*TAU/5,m=piece(spin,s*wr*.40,Math.cos(a)*wr*.33,Math.sin(a)*wr*.33,.018,wr*.4,.032,black);m.rotation.x=a}g.userData.wheels.push({pivot,spin,front:j>0})}}
  if(!v.model){piece(shell,0,.41,l*.465,w*.83,.14,.25,black);piece(shell,0,.41,-l*.465,w*.83,.14,.25,black)}
  scene.add(g);g.userData.red=red;return g}
 function makeNpcPed(p){let g=new T.Group(),coat=cityMat(p.coat),pants=cityMat(p.pants),skin=cityMat(p.skin),black=cityMat('#273238'),hair=cityMat('#382f2b'),arms=[],legs=[];piece(g,0,1.09,0,.40,.58,.26,coat);piece(g,0,1.57,0,.139,.17,.135,skin,unitSphere);piece(g,0,1.69,-.022,.142,.09,.138,hair,unitSphere);piece(g,0,1.43,0,.125,.11,.13,skin);
@@ -590,23 +594,25 @@ function makeSoftwareRenderer(){
  function b(x,y,z,w,h,d,col){let p=localPoint(v.x,v.z,angle,x,z);softBox({x:p[0],z:p[1],y,w,h,d,angle,color:col})}
  // A contact patch ties wheels to the asphalt, and stays in world space.
  face([point([-w*.47,.10,-l*.48]),point([w*.47,.10,-l*.48]),point([w*.47,.10,l*.48]),point([-w*.47,.10,l*.48])],night?'rgba(0,0,0,.55)':'rgba(20,26,27,.35)');
- if(v.model){let hull=carHull(v.model),surf={};
-  for(let kind of ['front','rear','side'])surf[kind]=visuals.surface(v.model,v.color,kind)?.im;
+ if(v.model){let hull=carHull(v.model,v.player||d<15?'high':'low'),surf={};
+  for(let kind of ['front','rear','side','roof','hood','deck','windshield','rearGlass'])surf[kind]=visuals.surface(v.model,v.color,kind)?.im;
   for(const ff of hull.faces){if(ff.kind==='under')continue;
-   let pts=ff.vertices.map(([x,y,z])=>{if(v.player){y+=chassisMotion.bounce+x*chassisMotion.roll-z*chassisMotion.pitch}return point([x,y,z])}),a=pts[0],bb=pts[1],c=pts[2];
-   const n=new T.Vector3(bb[0]-a[0],bb[1]-a[1],bb[2]-a[2]).cross(new T.Vector3(c[0]-a[0],c[1]-a[1],c[2]-a[2]));
-   if(n.dot(new T.Vector3(camera.position.x-a[0],camera.position.y-a[1],camera.position.z-a[2]))<=0)continue;
+   let [nx,ny,nz]=ff.normal,ca=Math.cos(angle),sa=Math.sin(angle);
+   const ax=camera.position.x-v.x,az=camera.position.z-v.z,localX=ax*ca-az*sa,localZ=ax*sa+az*ca,localY=camera.position.y;
+   const a=ff.vertices[0];if(nx*(localX-a[0])+ny*(localY-a[1])+nz*(localZ-a[2])<=0)continue;
+   let pts=ff.vertices.map(([x,y,z])=>{if(v.player)y+=chassisMotion.bounce+x*chassisMotion.roll-z*chassisMotion.pitch;return point([x,y,z])});
    let base=tint(v.color,ff.shade),old=cmds.length;face(pts,base);
-   if(cmds.length>old){let cmd=cmds.at(-1);if(surf[ff.kind]&&ff.uv&&cmd.p.length===ff.uv.length&&pts.map(cv).every(a=>a[2]>.45)){cmd.carSurface=surf[ff.kind];cmd.carUV=ff.uv}}
+   if(cmds.length>old){let cmd=cmds.at(-1);if(surf[ff.kind]&&ff.uv&&cmd.p.length===ff.uv.length&&pts.map(cv).every(a=>a[2]>.45)){cmd.carSurface=surf[ff.kind];cmd.carUV=ff.uv;cmd.c=carPanelColor(surf[ff.kind],ff.uv,night)||base;}}
   }
  }else{shell(rings[0],v.color);shell(rings[1],'#355467');shell(rings[2],v.color);}
 
- for(let side of [-1,1]){for(let j of [-1,1]){let pr=v.model?getVehicle(v.model):null,wr=pr?.radius||.355,z=j*(pr?.wheelbase||l*.60)/2,x=side*w*.49,N=d<40?18:10,turn=j>0?(v.player?-playerWheelAngle:(v.steerVisual||0)):0;
+ for(let side of [-1,1]){for(let j of [-1,1]){let pr=v.model?getVehicle(v.model):null,wr=pr?.radius||.355,z=j*(pr?.wheelbase||l*.60)/2,x=side*w*.488,N=d<35?24:12,turn=j>0?(v.player?-playerWheelAngle:(v.steerVisual||0)):0;
   const wheelPoint=(xx,yy,zz)=>point([x+(xx-x)*Math.cos(turn)+zz*Math.sin(turn),wr+yy,z+zz*Math.cos(turn)-(xx-x)*Math.sin(turn)]);
   const circle=(xx,r)=>Array.from({length:N},(_,i)=>wheelPoint(xx,Math.sin(i*TAU/N)*r,Math.cos(i*TAU/N)*r));
-  let o=circle(x,wr),inn=circle(x-side*wr*.64,wr);for(let k=0;k<N;k++)face([o[k],o[(k+1)%N],inn[(k+1)%N],inn[k]],tint('#222729',.79+.22*Math.sin(k*TAU/N)**2));
-  if((camera.position.x-v.x)*Math.cos(angle)*side-(camera.position.z-v.z)*Math.sin(angle)*side>0){face(circle(x+side*.012,wr),tint('#222729',1));face(circle(x+side*.017,wr*.70),tint('#abb2b6',.88));face(circle(x+side*.021,wr*.59),tint('#293238',1));
-   if(d<45)for(let n=0;n<8;n++){let a=n*TAU/8+(v.wheelPhase||0),ps=[[.06,a-.12],[.22,a-.05],[.22,a+.10],[.06,a+.12]].map(k=>wheelPoint(x+side*.026,Math.sin(k[1])*k[0]*wr/.36,Math.cos(k[1])*k[0]*wr/.36));face(ps,tint('#c8d0d2',.95))}
+  const edge=circle(x,wr*.91),o=circle(x-side*wr*.095,wr),inn=circle(x-side*wr*.52,wr),inside=circle(x-side*wr*.64,wr*.91);
+  for(let k=0;k<N;k++){let j=(k+1)%N,factor=.79+.22*Math.sin(k*TAU/N)**2;face([edge[k],edge[j],o[j],o[k]],tint('#282c30',factor));face([o[k],o[j],inn[j],inn[k]],tint('#222729',factor*.85));if(d<25)face([inn[k],inn[j],inside[j],inside[k]],tint('#252a2e',factor*.84));}
+  if((camera.position.x-v.x)*Math.cos(angle)*side-(camera.position.z-v.z)*Math.sin(angle)*side>0){face(circle(x+side*.012,wr*.91),tint('#222729',1));face(circle(x+side*.017,wr*.70),tint('#abb2b6',.88));face(circle(x+side*.021,wr*.59),tint('#293238',1));
+   if(d<45)for(let n=0;n<(pr?.spokes||8);n++){let a=n*TAU/(pr?.spokes||8)+(v.wheelPhase||0),ps=[[.06,a-.12],[.22,a-.05],[.22,a+.10],[.06,a+.12]].map(k=>wheelPoint(x+side*.026,Math.sin(k[1])*k[0]*wr/.36,Math.cos(k[1])*k[0]*wr/.36));face(ps,tint('#c8d0d2',.95))}
    face(circle(x+side*.03,wr*.19),tint('#bfc6c9',1));}
   }
   if(!v.model){b(side*w*.31,h*.51,l*.49,w*.24,.14,.07,'#ebf1e9');b(side*w*.31,h*.51,-l*.49,w*.24,.15,.07,v.braking?'#ff4d3b':'#b72e38')}
