@@ -93,3 +93,9 @@ Keep the main branch playable. Make features on separate branches and open pull 
 - Continuous curved NPC lane transitions through junctions, tangent-aligned heading, smoother acceleration/deceleration, and speed-dependent player wheel angles.
 - Canvas mobile rendering targets up to 30 fps and reduces pixel density on non-high quality.
 - Existing cockpit images, map, taxi, night/rain and controls preserved. These are original approximations, not manufacturer CAD or scanned meshes; mobile framerate depends on device.
+
+### v0.12 — curved model surfaces
+- Four independently sculpted vehicle profiles use continuously curved longitudinal cross-sections, rounded plan corners, shaped wheel arches, crowned roofs and tapered cabins rather than flat rectangular panels.
+- Realistic original roof, front/rear glass, bonnet and trunk panels have their own UV mappings. Smooth shared vertex normals are used in the WebGL renderer; the Canvas renderer uses the same geometry with distance-adaptive detail and texture-matched seams.
+- Rounded tire shoulders, wheels positioned inside the fenders, and smaller curved mirrors improve the exterior silhouette. Existing driving physics, map, taxi and cockpit remain intact.
+- These are custom game-quality approximations, not exact manufacturer CAD models.
